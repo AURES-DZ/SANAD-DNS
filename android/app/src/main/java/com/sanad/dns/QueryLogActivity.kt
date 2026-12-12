@@ -56,7 +56,7 @@ class QueryLogActivity : AppCompatActivity() {
                 SanadManager.getInstance(this@QueryLogActivity).exportQueryLogCsv(1000)
             }
             // Save/share CSV
-            Toast.makeText(this, "CSV exported - TODO", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this@QueryLogActivity, "CSV exported - TODO", Toast.LENGTH_SHORT).show()
         }
     }
     
@@ -73,12 +73,12 @@ class QueryLogActivity : AppCompatActivity() {
             }
             R.id.action_filter -> {
                 // Show filter dialog
-                Toast.makeText(this, "Filter - TODO", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@QueryLogActivity, "Filter - TODO", Toast.LENGTH_SHORT).show()
                 true
             }
             R.id.action_clear -> {
                 // Clear log
-                Toast.makeText(this, "Clear log - TODO", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@QueryLogActivity, "Clear log - TODO", Toast.LENGTH_SHORT).show()
                 true
             }
             else -> super.onOptionsItemSelected(item)
