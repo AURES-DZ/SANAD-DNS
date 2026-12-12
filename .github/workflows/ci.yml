@@ -1,6 +1,6 @@
 name: CI
 
-# Build fix: Material3 styles/attrs corrected for material 1.12
+# Build fix: remove colorShadow/colorScrim attrs
 
 on:
   push:
