@@ -9,6 +9,7 @@ import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -163,7 +164,7 @@ class SanadVpnService : VpnService() {
     override fun onDestroy() {
         super.onDestroy()
         isRunning = false
-        scope.coroutineContext.cancel()
+        scope.cancel()
         vpnInterface?.close()
         vpnInterface = null
         Log.i(TAG, "VPN service destroyed")
