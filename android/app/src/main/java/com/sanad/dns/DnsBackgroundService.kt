@@ -13,6 +13,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
@@ -112,7 +113,7 @@ class DnsBackgroundService : Service() {
     
     override fun onDestroy() {
         super.onDestroy()
-        scope.coroutineContext.cancel()
+        scope.cancel()
         sanadManager?.stop()
         Log.i(TAG, "Background service destroyed")
     }
