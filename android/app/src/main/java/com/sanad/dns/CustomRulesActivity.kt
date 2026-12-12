@@ -47,7 +47,7 @@ class CustomRulesActivity : AppCompatActivity() {
     
     private fun showAddRuleDialog() {
         // TODO: Show dialog to add custom rule
-        Toast.makeText(this, "Add custom rule - TODO", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this@CustomRulesActivity, "Add custom rule - TODO", Toast.LENGTH_SHORT).show()
     }
     
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
