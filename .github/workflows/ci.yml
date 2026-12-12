@@ -1,6 +1,6 @@
 name: CI
 
-# Build fix: Toast this@Activity qualifier
+# Build fix: crash on launch - lazy native load, no auto-start
 
 on:
   push:
