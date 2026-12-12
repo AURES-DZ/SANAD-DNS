@@ -36,8 +36,6 @@
         <!-- Other -->
         <item name="colorOutline">#938F99</item>
         <item name="colorOutlineVariant">#49454F</item>
-        <item name="android:colorShadow">#000000</item>
-        <item name="android:colorScrim">#000000</item>
         
         <!-- Status bar -->
         <item name="android:statusBarColor">@color/primary_variant</item>
