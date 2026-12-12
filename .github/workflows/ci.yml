@@ -1,6 +1,6 @@
 name: CI
 
-# Build fix: remove colorShadow/colorScrim attrs
+# Build fix: add gridlayout/cardview deps, fix namespaces
 
 on:
   push:
