@@ -36,8 +36,6 @@
         <!-- Other -->
         <item name="colorOutline">@color/outline</item>
         <item name="colorOutlineVariant">@color/outline_variant</item>
-        <item name="android:colorShadow">@color/shadow</item>
-        <item name="android:colorScrim">@color/scrim</item>
         
         <!-- Status bar -->
         <item name="android:statusBarColor">@color/primary</item>
