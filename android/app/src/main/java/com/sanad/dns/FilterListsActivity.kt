@@ -47,7 +47,7 @@ class FilterListsActivity : AppCompatActivity() {
     
     private fun showAddFilterListDialog() {
         // TODO: Show dialog to add filter list
-        Toast.makeText(this, "Add filter list - TODO", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this@FilterListsActivity, "Add filter list - TODO", Toast.LENGTH_SHORT).show()
     }
     
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
