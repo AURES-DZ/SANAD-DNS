@@ -1,6 +1,6 @@
 name: CI
 
-# Build fix: debug signingConfig + cancel import
+# Build fix: Toast this@Activity qualifier
 
 on:
   push:
