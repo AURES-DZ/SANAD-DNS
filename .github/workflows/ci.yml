@@ -1,6 +1,6 @@
 name: CI
 
-# Build fix: dimens.xml ms->integer, manifest fixes
+# Build fix: Material3 styles/attrs corrected for material 1.12
 
 on:
   push:
