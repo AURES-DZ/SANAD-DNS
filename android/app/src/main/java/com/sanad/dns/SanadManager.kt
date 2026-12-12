@@ -13,6 +13,7 @@ import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.withContext
 import java.lang.reflect.Type
 import java.util.concurrent.ConcurrentHashMap
@@ -325,7 +326,7 @@ class SanadManager(private val context: Context) : LifecycleObserver {
     fun onDestroy() {
         stop()
         ProcessLifecycleOwner.get().lifecycle.removeObserver(this)
-        backgroundScope.coroutineContext.cancel()
+        backgroundScope.cancel()
     }
     
     // Data classes
