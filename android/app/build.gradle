@@ -35,6 +35,12 @@ android {
     }
 
     signingConfigs {
+        debug {
+            storeFile file("debug.keystore")
+            storePassword "android"
+            keyAlias "androiddebugkey"
+            keyPassword "android"
+        }
         release {
             // For CI: create a temporary debug keystore if release keystore doesn't exist
             def keystoreFile = file("../keystore/release.keystore")
@@ -63,6 +69,7 @@ android {
         debug {
             minifyEnabled false
             debuggable true
+            signingConfig signingConfigs.debug
         }
     }
 
