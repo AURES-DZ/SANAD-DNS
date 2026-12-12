@@ -1,6 +1,6 @@
 name: CI
 
-# Build fix: add gridlayout/cardview deps, fix namespaces
+# Build fix: debug signingConfig + cancel import
 
 on:
   push:
