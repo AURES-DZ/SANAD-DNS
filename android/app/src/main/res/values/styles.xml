@@ -126,7 +126,7 @@
     </style>
     
     <!-- Chip Styles -->
-    <style name="Widget.SANADDNS.Chip" parent="Widget.Material3.Chip.Entry">
+    <style name="Widget.SANADDNS.Chip" parent="Widget.Material3.Chip.Assist">
         <item name="chipCornerRadius">@dimen/chip_corner_radius</item>
         <item name="android:textAppearance">@style/TextAppearance.SANADDNS.LabelMedium</item>
     </style>
@@ -136,13 +136,13 @@
         <item name="android:textAppearance">@style/TextAppearance.SANADDNS.LabelMedium</item>
     </style>
     
-    <style name="Widget.SANADDNS.Chip.Choice" parent="Widget.Material3.Chip.Choice">
+    <style name="Widget.SANADDNS.Chip.Choice" parent="Widget.Material3.Chip.Filter">
         <item name="chipCornerRadius">@dimen/chip_corner_radius</item>
         <item name="android:textAppearance">@style/TextAppearance.SANADDNS.LabelMedium</item>
     </style>
     
     <!-- Card Styles -->
-    <style name="Widget.SANADDNS.Card" parent="Widget.Material3.CardView">
+    <style name="Widget.SANADDNS.Card" parent="Widget.Material3.CardView.Elevated">
         <item name="cardCornerRadius">@dimen/card_corner_radius</item>
         <item name="cardElevation">@dimen/card_elevation</item>
         <item name="cardBackgroundColor">@color/surface</item>
@@ -164,7 +164,7 @@
         <item name="shapeAppearanceOverlay">@style/ShapeAppearance.SANADDNS.BottomSheet</item>
     </style>
     
-    <style name="ShapeAppearance.SANADDNS.BottomSheet" parent="ShapeAppearance.Material3.BottomSheet">
+    <style name="ShapeAppearance.SANADDNS.BottomSheet" parent="ShapeAppearance.Material3.LargeComponent">
         <item name="cornerFamilyTopLeft">rounded</item>
         <item name="cornerFamilyTopRight">rounded</item>
         <item name="cornerSizeTopLeft">@dimen/corner_radius_lg</item>
@@ -172,18 +172,18 @@
     </style>
     
     <!-- FAB -->
-    <style name="Widget.SANADDNS.FAB" parent="Widget.Material3.FloatingActionButton">
+    <style name="Widget.SANADDNS.FAB" parent="Widget.Material3.FloatingActionButton.Primary">
         <item name="elevation">@dimen/fab_elevation</item>
     </style>
     
-    <style name="Widget.SANADDNS.FAB.Extended" parent="Widget.Material3.FloatingActionButton.Extended">
+    <style name="Widget.SANADDNS.FAB.Extended" parent="Widget.Material3.ExtendedFloatingActionButton.Primary">
         <item name="elevation">@dimen/fab_elevation</item>
     </style>
     
     <!-- Divider -->
-    <style name="Widget.SANADDNS.Divider" parent="Widget.Material3.Divider">
-        <item name="color">@color/divider</item>
-        <item name="thickness">1dp</item>
+    <style name="Widget.SANADDNS.Divider" parent="Widget.Material3.MaterialDivider">
+        <item name="dividerColor">@color/divider</item>
+        <item name="dividerThickness">1dp</item>
     </style>
     
     <!-- Progress Indicators -->
@@ -246,7 +246,7 @@
     <!-- Snackbar -->
     <style name="Widget.SANADDNS.Snackbar" parent="Widget.Material3.Snackbar">
         <item name="backgroundTint">@color/inverse_surface</item>
-        <item name="actionTextColor">@color/tertiary</item>
+        <item name="android:textColor">@color/inverse_on_surface</item>
     </style>
     
     <!-- Tooltip -->
