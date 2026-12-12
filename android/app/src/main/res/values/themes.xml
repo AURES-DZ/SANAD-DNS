@@ -3,21 +3,18 @@
     <style name="Theme.SANADDNS" parent="Theme.Material3.DayNight.NoActionBar">
         <!-- Primary brand color -->
         <item name="colorPrimary">@color/primary</item>
-        <item name="colorPrimaryVariant">@color/primary_variant</item>
         <item name="colorPrimaryContainer">@color/primary_container</item>
         <item name="colorOnPrimary">@color/on_primary</item>
         <item name="colorOnPrimaryContainer">@color/on_primary_container</item>
         
         <!-- Secondary brand color -->
         <item name="colorSecondary">@color/secondary</item>
-        <item name="colorSecondaryVariant">@color/secondary_variant</item>
         <item name="colorSecondaryContainer">@color/secondary_container</item>
         <item name="colorOnSecondary">@color/on_secondary</item>
         <item name="colorOnSecondaryContainer">@color/on_secondary_container</item>
         
         <!-- Tertiary brand color -->
         <item name="colorTertiary">@color/tertiary</item>
-        <item name="colorTertiaryVariant">@color/tertiary_variant</item>
         <item name="colorTertiaryContainer">@color/tertiary_container</item>
         <item name="colorOnTertiary">@color/on_tertiary</item>
         <item name="colorOnTertiaryContainer">@color/on_tertiary_container</item>
@@ -39,8 +36,8 @@
         <!-- Other -->
         <item name="colorOutline">@color/outline</item>
         <item name="colorOutlineVariant">@color/outline_variant</item>
-        <item name="colorShadow">@color/shadow</item>
-        <item name="colorScrim">@color/scrim</item>
+        <item name="android:colorShadow">@color/shadow</item>
+        <item name="android:colorScrim">@color/scrim</item>
         
         <!-- Status bar -->
         <item name="android:statusBarColor">@color/primary</item>
@@ -78,14 +75,12 @@
     <!-- Dialog theme -->
     <style name="Theme.SANADDNS.Dialog" parent="Theme.Material3.DayNight.Dialog">
         <item name="colorPrimary">@color/primary</item>
-        <item name="colorPrimaryVariant">@color/primary_variant</item>
         <item name="colorOnPrimary">@color/on_primary</item>
     </style>
     
     <!-- Bottom sheet theme -->
     <style name="Theme.SANADDNS.BottomSheet" parent="Theme.Material3.DayNight.BottomSheetDialog">
         <item name="colorPrimary">@color/primary</item>
-        <item name="colorPrimaryVariant">@color/primary_variant</item>
         <item name="colorOnPrimary">@color/on_primary</item>
         <item name="bottomSheetStyle">@style/Widget.SANADDNS.BottomSheet.Modal</item>
     </style>
