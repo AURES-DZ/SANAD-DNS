@@ -1,7 +1,8 @@
 name: Android APK
 
-# Builds a debug APK on GitHub-hosted runners. This is not the signed
-# release pipeline; the release workflow will require a real keystore.
+# Builds a debug APK from the Android MVP branch so the Kotlin/JNI changes can
+# be exercised on a real device. This is not the signed release pipeline: the
+# release workflow requires a real keystore and is tracked separately.
 
 on:
   workflow_dispatch:
@@ -29,7 +30,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   ANDROID_NDK_VERSION: 26.1.10909125
-  ANDROID_SDK_VERSION: 34
+  ANDROID_SDK_VERSION: "34"
   ANDROID_BUILD_TOOLS_VERSION: 34.0.0
 
 jobs:
@@ -52,7 +53,7 @@ jobs:
 
       - name: Install Android platform, NDK, and CMake
         run: |
-          sdkmanager --licenses >/dev/null || true
+          yes | sdkmanager --licenses > /dev/null || true
           sdkmanager \
             "platforms;android-${ANDROID_SDK_VERSION}" \
             "build-tools;${ANDROID_BUILD_TOOLS_VERSION}" \
@@ -67,8 +68,9 @@ jobs:
         with:
           targets: |
             aarch64-linux-android
+            armv7-linux-androideabi
             x86_64-linux-android
-          components: rust-src
+            i686-linux-android
 
       - name: Cache Cargo
         uses: actions/cache@v4
@@ -85,26 +87,45 @@ jobs:
         run: |
           NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           test -x "$NDK_BIN/aarch64-linux-android24-clang"
+          test -x "$NDK_BIN/armv7a-linux-androideabi24-clang"
           test -x "$NDK_BIN/x86_64-linux-android24-clang"
+          test -x "$NDK_BIN/i686-linux-android24-clang"
 
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android24-clang"
           export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang"
+          export CXX_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang++"
           export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
-          cargo build --target aarch64-linux-android -p sanad-android
+          cargo build --release --target aarch64-linux-android -p sanad-android
+
+          export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$NDK_BIN/armv7a-linux-androideabi24-clang"
+          export CC_armv7_linux_androideabi="$NDK_BIN/armv7a-linux-androideabi24-clang"
+          export CXX_armv7_linux_androideabi="$NDK_BIN/armv7a-linux-androideabi24-clang++"
+          export AR_armv7_linux_androideabi="$NDK_BIN/llvm-ar"
+          cargo build --release --target armv7-linux-androideabi -p sanad-android
 
           export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$NDK_BIN/x86_64-linux-android24-clang"
           export CC_x86_64_linux_android="$NDK_BIN/x86_64-linux-android24-clang"
+          export CXX_x86_64_linux_android="$NDK_BIN/x86_64-linux-android24-clang++"
           export AR_x86_64_linux_android="$NDK_BIN/llvm-ar"
-          cargo build --target x86_64-linux-android -p sanad-android
+          cargo build --release --target x86_64-linux-android -p sanad-android
+
+          export CARGO_TARGET_I686_LINUX_ANDROID_LINKER="$NDK_BIN/i686-linux-android24-clang"
+          export CC_i686_linux_android="$NDK_BIN/i686-linux-android24-clang"
+          export CXX_i686_linux_android="$NDK_BIN/i686-linux-android24-clang++"
+          export AR_i686_linux_android="$NDK_BIN/llvm-ar"
+          cargo build --release --target i686-linux-android -p sanad-android
 
       - name: Copy native libraries into the app
         run: |
-          mkdir -p android/app/src/main/jniLibs/arm64-v8a
-          mkdir -p android/app/src/main/jniLibs/x86_64
-          cp target/aarch64-linux-android/debug/libsanad_android.so android/app/src/main/jniLibs/arm64-v8a/
-          cp target/x86_64-linux-android/debug/libsanad_android.so android/app/src/main/jniLibs/x86_64/
-          test -s android/app/src/main/jniLibs/arm64-v8a/libsanad_android.so
-          test -s android/app/src/main/jniLibs/x86_64/libsanad_android.so
+          mkdir -p android/app/src/main/jniLibs/{arm64-v8a,armeabi-v7a,x86_64,x86}
+          cp target/aarch64-linux-android/release/libsanad_android.so android/app/src/main/jniLibs/arm64-v8a/
+          cp target/armv7-linux-androideabi/release/libsanad_android.so android/app/src/main/jniLibs/armeabi-v7a/
+          cp target/x86_64-linux-android/release/libsanad_android.so android/app/src/main/jniLibs/x86_64/
+          cp target/i686-linux-android/release/libsanad_android.so android/app/src/main/jniLibs/x86/
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            test -s "android/app/src/main/jniLibs/$abi/libsanad_android.so"
+          done
+          ls -la android/app/src/main/jniLibs/*/
 
       - name: Create CI debug keystore
         run: |
@@ -123,7 +144,6 @@ jobs:
       - name: Assemble debug APK
         working-directory: android
         run: |
-          chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Verify APK
@@ -132,8 +152,9 @@ jobs:
           test -s "$APK"
           "$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS_VERSION}/apksigner" verify --verbose "$APK"
           "$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS_VERSION}/aapt" dump badging "$APK" | head -5
-          unzip -l "$APK" | grep -q "lib/arm64-v8a/libsanad_android.so"
-          unzip -l "$APK" | grep -q "lib/x86_64/libsanad_android.so"
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            unzip -l "$APK" | grep -q "lib/$abi/libsanad_android.so"
+          done
           sha256sum "$APK" > SHA256SUMS
           cat SHA256SUMS
 
