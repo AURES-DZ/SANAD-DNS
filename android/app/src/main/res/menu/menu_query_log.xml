@@ -19,10 +19,4 @@
         android:icon="@drawable/ic_export"
         android:title="@string/export"
         app:showAsAction="ifRoom" />
-    
-    <item
-        android:id="@+id/action_clear"
-        android:icon="@drawable/ic_delete"
-        android:title="@string/clear"
-        app:showAsAction="never" />
 </menu>

@@ -13,6 +13,7 @@ class SanadApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        INSTANCE = this
 
         // Initialize Timber for logging
         if (BuildConfig.DEBUG) {

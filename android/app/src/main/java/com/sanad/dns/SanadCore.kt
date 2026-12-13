@@ -205,6 +205,18 @@ class SanadCore {
         return try { addCustomRule(nativeHandle, pattern, action, comment) } catch (e: Throwable) { false }
     }
 
+    fun removeCustomRule(index: Int): Boolean {
+        if (!libraryLoaded || nativeHandle == 0L) return false
+        return try { removeCustomRule(nativeHandle, index) } catch (e: Throwable) { false }
+    }
+
+    suspend fun updateFilterList(name: String): Boolean {
+        return withContext(Dispatchers.IO) {
+            if (!libraryLoaded || nativeHandle == 0L) return@withContext false
+            try { updateFilterList(nativeHandle, name) } catch (e: Throwable) { false }
+        }
+    }
+
     suspend fun getCustomRulesJson(): String? {
         return withContext(Dispatchers.IO) {
             if (!libraryLoaded || nativeHandle == 0L) return@withContext null

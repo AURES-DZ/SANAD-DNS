@@ -70,6 +70,13 @@ pub struct DnsConfig {
     pub allowed_clients: Vec<String>,
     #[serde(default)]
     pub disallowed_clients: Vec<String>,
+    /// Global bound on DNS requests processed concurrently.
+    #[serde(default = "default_max_concurrent_requests")]
+    pub max_concurrent_requests: usize,
+}
+
+pub(crate) fn default_max_concurrent_requests() -> usize {
+    1024
 }
 
 fn default_upstream_selection() -> UpstreamSelection {
@@ -96,14 +103,18 @@ impl Default for DnsConfig {
             cache_enabled: true,
             enable_dnssec: false,
             dnssec_validation_mode: DnssecValidationMode::None,
-            enable_doh: true,
-            enable_dot: true,
-            enable_doq: true,
+            // Encrypted transports are not implemented in the Android MVP.
+            // Keep them off by default and reject attempts to enable them
+            // instead of pretending they work.
+            enable_doh: false,
+            enable_dot: false,
+            enable_doq: false,
             enable_dnscrypt: false,
             ratelimit: None,
             rebinding_protection: true,
             allowed_clients: Vec::new(),
             disallowed_clients: Vec::new(),
+            max_concurrent_requests: default_max_concurrent_requests(),
         }
     }
 }
@@ -667,6 +678,11 @@ pub struct HttpConfig {
     pub port: u16,
     #[serde(default)]
     pub tls_config: Option<TlsConfig>,
+    /// Bearer token required by the management API. It is accepted from
+    /// configuration, but `SANAD_API_TOKEN` takes precedence at runtime.
+    /// Never serialize it back to clients.
+    #[serde(default, skip_serializing)]
+    pub auth_token: Option<String>,
     #[serde(default)]
     pub cors_enabled: bool,
     #[serde(default)]
@@ -676,12 +692,16 @@ pub struct HttpConfig {
 impl Default for HttpConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
-            listen_address: "0.0.0.0".to_string(),
+            // The management API is opt-in. When enabled it must be
+            // explicitly configured with authentication and a non-wildcard
+            // CORS allowlist.
+            enabled: false,
+            listen_address: "127.0.0.1".to_string(),
             port: 8080,
             tls_config: None,
-            cors_enabled: true,
-            cors_origins: vec!["*".to_string()],
+            auth_token: None,
+            cors_enabled: false,
+            cors_origins: Vec::new(),
         }
     }
 }
@@ -732,5 +752,41 @@ impl Default for RateLimitConfig {
             burst: 2000,
             per_client: true,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_management_api_is_disabled_and_loopback() {
+        let http = HttpConfig::default();
+        assert!(!http.enabled);
+        assert_eq!(http.listen_address, "127.0.0.1");
+        assert!(!http.cors_enabled);
+        assert!(http.cors_origins.is_empty());
+        assert!(http.auth_token.is_none());
+    }
+
+    #[test]
+    fn default_protocols_exclude_unimplemented_transports() {
+        let dns = DnsConfig::default();
+        assert!(!dns.enable_doh);
+        assert!(!dns.enable_dot);
+        assert!(!dns.enable_doq);
+        assert!(!dns.enable_dnscrypt);
+        assert!(!dns.enable_dnssec);
+    }
+
+    #[test]
+    fn api_token_is_not_serialized() {
+        let http = HttpConfig {
+            auth_token: Some("secret-token".to_string()),
+            ..HttpConfig::default()
+        };
+        let yaml = serde_yaml::to_string(&http).expect("serialize");
+        assert!(!yaml.contains("secret-token"));
+        assert!(!yaml.contains("authToken"));
     }
 }

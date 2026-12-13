@@ -20,6 +20,8 @@ pub struct ApiState {
     pub policy_engine: Arc<PolicyEngine>,
     pub query_logger: Arc<QueryLogger>,
     pub diagnostic: Option<Arc<DiagnosticEngine>>,
+    /// Process start time used for honest uptime reporting.
+    pub started_at: std::time::Instant,
 }
 
 /// Standard API response

@@ -134,11 +134,32 @@
     <string name="grant_vpn_permission">Grant VPN Permission</string>
     <string name="vpn_active">VPN Active</string>
     <string name="vpn_inactive">VPN Inactive</string>
+    <string name="local_only_notice">Local DNS filtering — IPv4/UDP only</string>
+    <string name="feature_unavailable">Not available in this release</string>
+    <string name="no_custom_rules">No custom rules yet</string>
+    <string name="no_filter_lists">No filter lists configured in sanad.yaml</string>
+    <string name="no_query_log">No queries logged yet</string>
+    <string name="filter_lists_hint">Configured in sanad.yaml; tap a list to re-download</string>
+    <string name="remove_rule_confirm">Remove %1$s?</string>
+    <string name="rule_pattern_hint">Domain or wildcard (example.com)</string>
+    <string name="rule_comment_hint">Comment (optional)</string>
+    <string name="rule_added">Rule added</string>
+    <string name="rule_add_failed">Could not add rule</string>
+    <string name="rule_removed">Rule removed</string>
+    <string name="rule_remove_failed">Could not remove rule</string>
+    <string name="list_updated">%1$s updated</string>
+    <string name="list_update_failed">Could not update %1$s</string>
+    <string name="filter_domain_hint">Filter by domain</string>
+    <string name="export_empty">Nothing to export</string>
     
     <!-- Notifications -->
     <string name="notification_title">SANAD-DNS Running</string>
     <string name="notification_text">DNS filtering active</string>
     <string name="notification_stop">Stop</string>
+    <string name="vpn_notification_channel">DNS tunnel</string>
+    <string name="vpn_notification_channel_description">Keeps the local DNS tunnel running</string>
+    <string name="vpn_notification_title">SANAD-DNS tunnel active</string>
+    <string name="vpn_notification_text">Local DNS filtering — IPv4/UDP only</string>
     
     <!-- Errors -->
     <string name="error_init_failed">Failed to initialize DNS engine</string>
@@ -148,7 +169,7 @@
     
     <!-- About -->
     <string name="about_title">About SANAD-DNS</string>
-    <string name="about_description">Local DNS server with ad-blocking, parental control, and privacy protection.</string>
+    <string name="about_description">Local DNS filtering over IPv4/UDP with blocklists, custom rules, cache, and query logs. DNSSEC, DoH/DoT, parental controls, and full-tunnel VPN are not part of this release.</string>
     <string name="about_github">GitHub Repository</string>
     <string name="about_license">GPL-3.0 License</string>
 </resources>

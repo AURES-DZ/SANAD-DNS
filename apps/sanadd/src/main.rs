@@ -78,6 +78,7 @@ async fn main() -> Result<()> {
         policy_engine: engine.policy_engine(),
         query_logger: engine.query_logger(),
         diagnostic: None,
+        started_at: std::time::Instant::now(),
     };
 
     // Start servers
@@ -134,48 +135,81 @@ async fn main() -> Result<()> {
 
     // Start management API
     if config.http.enabled {
-        let mgmt_config = config.http.clone();
-        let api_state_clone = api_state.clone();
-        tokio::spawn(async move {
-            if let Err(e) = start_mgmt_api(mgmt_config, api_state_clone).await {
-                error!("Management API error: {}", e);
-            }
-        });
-        info!(
-            "Management API started on {}:{}",
-            config.http.listen_address, config.http.port
-        );
+        if management_api::auth::resolve_token(&config.http).is_none() {
+            error!(
+                "Management API is enabled but has no token; set SANAD_API_TOKEN or \
+                 http.authToken. Refusing to start it."
+            );
+        } else {
+            let mgmt_config = config.http.clone();
+            let api_state_clone = api_state.clone();
+            tokio::spawn(async move {
+                if let Err(e) = start_mgmt_api(mgmt_config, api_state_clone).await {
+                    error!("Management API error: {}", e);
+                }
+            });
+            info!(
+                "Management API starting on {}:{}",
+                config.http.listen_address, config.http.port
+            );
+        }
     }
 
     // Start config watcher
     let config_watcher = ConfigWatcher::new(&args.config).with_debounce(500);
-    let _engine_clone = engine.clone();
+    let mut reload_rx = config_watcher.subscribe();
     tokio::spawn(async move {
         if let Err(e) = config_watcher.watch().await {
             error!("Config watcher error: {}", e);
         }
     });
 
-    // Handle shutdown signals
-    let _shutdown = async {
-        signal::ctrl_c()
-            .await
-            .expect("Failed to install Ctrl+C handler");
-        info!("Shutdown signal received");
-    };
-
-    #[cfg(unix)]
-    let _shutdown = async {
-        let mut terminate = signal::unix::signal(signal::unix::SignalKind::terminate())
-            .expect("Failed to install signal handler");
-        tokio::select! {
-            _ = signal::ctrl_c() => {},
-            _ = terminate.recv() => {},
+    // Handle shutdown signals and apply validated configuration changes.
+    let shutdown = async {
+        #[cfg(unix)]
+        {
+            let mut terminate = signal::unix::signal(signal::unix::SignalKind::terminate())
+                .expect("Failed to install signal handler");
+            tokio::select! {
+                _ = signal::ctrl_c() => {},
+                _ = terminate.recv() => {},
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = signal::ctrl_c().await;
         }
         info!("Shutdown signal received");
     };
+    tokio::pin!(shutdown);
 
-    _shutdown.await;
+    // The watcher sends the already-loaded configuration once on startup.
+    // The engine was built from that same config, so skip the duplicate work.
+    let mut first_reload = true;
+
+    loop {
+        tokio::select! {
+            _ = &mut shutdown => break,
+            result = reload_rx.recv() => {
+                match result {
+                    Ok(new_config) => {
+                        if first_reload {
+                            first_reload = false;
+                            continue;
+                        }
+                        match engine.reload_config(new_config).await {
+                            Ok(()) => info!("Applied configuration reload"),
+                            Err(e) => error!("Configuration reload failed: {}", e),
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        error!("Config watcher lagged; skipped {} events", skipped);
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
+    }
 
     // Graceful shutdown
     info!("Shutting down...");

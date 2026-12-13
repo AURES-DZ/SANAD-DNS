@@ -6,6 +6,7 @@
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::path::Path;
 use tokio::fs;
 
 use crate::config::*;
@@ -132,9 +133,10 @@ impl ConfigLoader {
             cache_enabled: true,
             enable_dnssec: dns.enable_dnssec.unwrap_or(false),
             dnssec_validation_mode: DnssecValidationMode::None,
-            enable_doh: true,
-            enable_dot: true,
-            enable_doq: true,
+            // AdGuard's DoH/DoT/DoQ listeners have no equivalent here yet.
+            enable_doh: false,
+            enable_dot: false,
+            enable_doq: false,
             enable_dnscrypt: false,
             ratelimit: dns.ratelimit.map(|r| RateLimitConfig {
                 queries_per_sec: r.interval.unwrap_or(1000) as u32,
@@ -144,6 +146,7 @@ impl ConfigLoader {
             rebinding_protection: dns.rebind_protection.unwrap_or(true),
             allowed_clients: dns.allowed_clients.unwrap_or_default(),
             disallowed_clients: dns.disallowed_clients.unwrap_or_default(),
+            max_concurrent_requests: crate::config::default_max_concurrent_requests(),
         }
     }
 
@@ -500,4 +503,94 @@ struct AdGuardDhcpConfig {
     dns_servers: Option<Vec<String>>,
     gateway: Option<String>,
     domain: Option<String>,
+}
+
+/// Rewrite only the `filtering.customRules` key of an existing YAML config.
+///
+/// Other keys are preserved, including values that are intentionally skipped
+/// during normal serialization (for example `http.authToken`). Comments and
+/// formatting are not preserved.
+pub fn persist_custom_rules(path: impl AsRef<Path>, rules: &[FilterRuleConfig]) -> Result<()> {
+    let path = path.as_ref();
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("Failed to read config file: {}", path.display()))?;
+    let mut root: serde_yaml::Value = serde_yaml::from_str(&text)
+        .with_context(|| format!("Failed to parse config file: {}", path.display()))?;
+
+    let mapping = root
+        .as_mapping_mut()
+        .context("Config root must be a YAML mapping")?;
+
+    let filtering = mapping
+        .entry(serde_yaml::Value::String("filtering".into()))
+        .or_insert_with(|| serde_yaml::Value::Mapping(Default::default()));
+    let filtering = filtering
+        .as_mapping_mut()
+        .context("Config 'filtering' must be a YAML mapping")?;
+
+    filtering.insert(
+        serde_yaml::Value::String("customRules".into()),
+        serde_yaml::to_value(rules).context("Failed to serialize custom rules")?,
+    );
+
+    let yaml = serde_yaml::to_string(&root).context("Failed to serialize config")?;
+    write_atomically(path, yaml.as_bytes())
+}
+
+fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .context("Config path has no file name")?
+        .to_string_lossy();
+    let tmp = parent.join(format!(".{file_name}.tmp"));
+    std::fs::write(&tmp, bytes).with_context(|| format!("Failed to write {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("Failed to replace {}", path.display()))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod persist_tests {
+    use super::*;
+
+    #[test]
+    fn persists_custom_rules_and_keeps_unserialized_values() {
+        let dir = std::env::temp_dir().join(format!(
+            "sanad-persist-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("config.yaml");
+        std::fs::write(
+            &path,
+            "dns:\n  listenAddress: 127.0.0.1\n  port: 53\nhttp:\n  enabled: true\n  authToken: secret-token\n",
+        )
+        .expect("seed config");
+
+        let rules = vec![FilterRuleConfig {
+            rule_type: FilterRuleType::Domain,
+            pattern: "ads.example".into(),
+            action: FilterAction::Block,
+            comment: Some("test".into()),
+        }];
+        persist_custom_rules(&path, &rules).expect("persist");
+
+        let rewritten = std::fs::read_to_string(&path).expect("read");
+        assert!(rewritten.contains("authToken: secret-token"), "{rewritten}");
+        assert!(rewritten.contains("customRules:"), "{rewritten}");
+
+        let parsed = ConfigLoader::new().parse(&rewritten).expect("parse");
+        assert_eq!(parsed.filtering.custom_rules.len(), 1);
+        assert_eq!(parsed.filtering.custom_rules[0].pattern, "ads.example");
+        assert_eq!(parsed.http.auth_token.as_deref(), Some("secret-token"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -1,8 +1,7 @@
 //! Core Resolver Implementation
 
 use anyhow::{Context, Result};
-use hickory_proto::op::{Message, MessageType, OpCode, ResponseCode};
-use hickory_proto::rr::{Record, RecordType};
+use hickory_proto::op::Message;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
@@ -78,7 +77,6 @@ impl Default for DnssecConfig {
 pub struct Resolver {
     _config: ResolverConfig,
     upstream_pool: UpstreamPool,
-    cache: Arc<DnsCache>,
     semaphore: Arc<Semaphore>,
     stats: Arc<ResolverStatsInner>,
 }
@@ -127,13 +125,17 @@ impl Resolver {
         Ok(Self {
             _config: config.clone(),
             upstream_pool,
-            cache: config.cache.clone(),
             semaphore: Arc::new(Semaphore::new(config.max_concurrent)),
             stats: Arc::new(ResolverStatsInner::default()),
         })
     }
 
-    /// Query upstream servers
+    /// Query upstream servers.
+    ///
+    /// Caching is deliberately *not* done here: the engine's pipeline owns
+    /// the cache and keys entries by policy, upstream view, DNSSEC flags and
+    /// ECS. Caching at this layer would use an incomplete key and could
+    /// return an answer that bypasses a newer policy.
     pub async fn query(&self, request: &Message) -> Result<Message> {
         let _permit = self.semaphore.acquire().await?;
         let start = Instant::now();
@@ -142,69 +144,15 @@ impl Resolver {
             .total_queries
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-        // Check cache first
-        let cache_key = dns_cache::DnsCacheKey::simple(
-            &request
-                .queries
-                .first()
-                .map(|q| q.name.to_string())
-                .unwrap_or_default(),
-            request
-                .queries
-                .first()
-                .map(|q| q.query_type)
-                .unwrap_or(RecordType::A),
-        );
-
-        if let Some(cached) = self.cache.get(&cache_key) {
-            self.stats
-                .cache_hits
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let latency = start.elapsed().as_millis() as u64;
-            self.stats
-                .total_latency_ms
-                .fetch_add(latency, std::sync::atomic::Ordering::Relaxed);
-
-            // Reconstruct response from cache
-            let mut response =
-                Message::new(request.metadata.id, MessageType::Response, OpCode::Query);
-            response.metadata.id = request.metadata.id;
-            response.metadata.message_type = MessageType::Response;
-            response.metadata.recursion_desired = request.metadata.recursion_desired;
-            response.metadata.recursion_available = true;
-
-            for question in &request.queries {
-                response.add_query(question.clone());
+        let response = match self.upstream_pool.query(request).await {
+            Ok(response) => response,
+            Err(error) => {
+                self.stats
+                    .upstream_failures
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return Err(error);
             }
-
-            for record in cached.records_with_ttl(self.cache.ttl_policy()) {
-                response.add_answer(record);
-            }
-
-            return Ok(response);
-        }
-
-        self.stats
-            .cache_misses
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-
-        // Query upstream
-        let response = self.upstream_pool.query(request).await?;
-
-        // Cache successful responses
-        if response.metadata.response_code == ResponseCode::NoError && !response.answers.is_empty()
-        {
-            let records: Vec<Record> = response.answers.to_vec();
-            let ttl = records.iter().map(|r| r.ttl).min().unwrap_or(3600);
-
-            let entry = dns_cache::DnsCacheEntry::new(
-                records, ttl, false, // dnssec_validated - would be set after validation
-                false, // is_negative
-                None,
-            );
-
-            self.cache.insert(cache_key, entry);
-        }
+        };
 
         let latency = start.elapsed().as_millis() as u64;
         self.stats

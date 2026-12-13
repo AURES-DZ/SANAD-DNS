@@ -14,6 +14,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -30,6 +31,7 @@ class SanadManager(private val context: Context) : LifecycleObserver {
     private val gson = Gson()
 
     // Engine state
+    @Volatile
     private var isRunning = false
 
     // Callbacks
@@ -40,7 +42,12 @@ class SanadManager(private val context: Context) : LifecycleObserver {
     private val backgroundScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     init {
-        ProcessLifecycleOwner.get().lifecycle.addObserver(this)
+        // Lifecycle observers must be registered from the main thread. The VPN
+        // and boot services create the manager from IO threads, so only attach
+        // the observer when construction already happens on main.
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            ProcessLifecycleOwner.get().lifecycle.addObserver(this)
+        }
     }
 
     companion object {
@@ -57,7 +64,7 @@ class SanadManager(private val context: Context) : LifecycleObserver {
     /**
      * Initialize and start the DNS engine
      */
-    suspend fun start(configPath: String = "sanad.yaml"): Boolean {
+    suspend fun start(configPath: String? = null): Boolean {
         return withContext(Dispatchers.IO) {
             if (isRunning) {
                 Log.w(TAG, "Engine already running")
@@ -65,7 +72,8 @@ class SanadManager(private val context: Context) : LifecycleObserver {
             }
 
             try {
-                val success = sanadCore.init(context, configPath)
+                val path = configPath ?: ensureConfigPath()
+                val success = sanadCore.init(context, path)
                 if (success) {
                     isRunning = true
                     Log.i(TAG, "SANAD-DNS started successfully")
@@ -80,6 +88,57 @@ class SanadManager(private val context: Context) : LifecycleObserver {
             }
         }
     }
+
+    /**
+     * Absolute path to a writable config file, creating a documented default
+     * on first use. The old `sanad.yaml` default resolved to the process
+     * working directory, which is not writable on Android.
+     */
+    fun ensureConfigPath(): String {
+        val stored = prefs.getString("config_path", null)
+        if (!stored.isNullOrBlank() && File(stored).isFile) {
+            return stored
+        }
+
+        val configFile = File(context.filesDir, "sanad.yaml")
+        if (!configFile.isFile) {
+            configFile.writeText(defaultConfig(configFile.parentFile ?: context.filesDir))
+            Log.i(TAG, "Created default config at ${configFile.absolutePath}")
+        }
+        prefs.edit().putString("config_path", configFile.absolutePath).apply()
+        return configFile.absolutePath
+    }
+
+    private fun defaultConfig(directory: File): String {
+        val queryLog = File(directory, "query.log").absolutePath
+        return """
+            dns:
+              listenAddress: 127.0.0.1
+              port: 5353
+              upstreamServers:
+                - address: 1.1.1.1:53
+                  protocol: udp
+                - address: 8.8.8.8:53
+                  protocol: udp
+              upstreamSelection: parallel
+              cacheEnabled: true
+              rebindingProtection: true
+            queryLog:
+              enabled: true
+              path: "$queryLog"
+            filtering:
+              enabled: true
+              filterLists: []
+              customRules: []
+            http:
+              enabled: false
+        """.trimIndent() + "\n"
+    }
+
+    /**
+     * Whether the native engine is currently initialized in this process.
+     */
+    fun isEngineRunning(): Boolean = isRunning
 
     /**
      * Stop the DNS engine
@@ -153,9 +212,50 @@ class SanadManager(private val context: Context) : LifecycleObserver {
     ): List<QueryLogEntry> {
         return withContext(Dispatchers.IO) {
             try {
-                val json = sanadCore.queryLog(limit, offset, clientIp.orEmpty(), domain.orEmpty()) ?: return@withContext emptyList()
-                val type = object : TypeToken<List<QueryLogEntry>>() {}.type
-                gson.fromJson(json, type) ?: emptyList()
+                val json = sanadCore.queryLog(limit, offset, clientIp.orEmpty(), domain.orEmpty())
+                    ?: return@withContext emptyList()
+                // The native log serializes chrono timestamps and snake_case
+                // fields, so parse explicitly instead of relying on Gson field
+                // name/type matching.
+                val array = com.google.gson.JsonParser.parseString(json).asJsonArray
+                array.mapNotNull { element ->
+                    runCatching {
+                        val entry = element.asJsonObject
+                        fun string(name: String): String {
+                            val value = entry.get(name) ?: return ""
+                            return if (value.isJsonNull) "" else value.asString
+                        }
+                        fun nullableString(name: String): String? {
+                            val value = entry.get(name) ?: return null
+                            return if (value.isJsonNull) null else value.asString
+                        }
+                        QueryLogEntry(
+                            timestamp = string("timestamp"),
+                            clientIp = string("client_ip"),
+                            domain = string("domain"),
+                            queryType = string("qtype"),
+                            responseCode = entry.get("rcode")
+                                ?.takeUnless { it.isJsonNull }
+                                ?.asInt
+                                ?.toString()
+                                .orEmpty(),
+                            latencyMs = entry.get("latency_ms")
+                                ?.takeUnless { it.isJsonNull }
+                                ?.asLong
+                                ?: 0L,
+                            cached = entry.get("from_cache")
+                                ?.takeUnless { it.isJsonNull }
+                                ?.asBoolean
+                                ?: false,
+                            blocked = entry.get("blocked")
+                                ?.takeUnless { it.isJsonNull }
+                                ?.asBoolean
+                                ?: false,
+                            protocol = string("protocol"),
+                            upstream = nullableString("upstream")
+                        )
+                    }.getOrNull()
+                }
             } catch (e: Throwable) {
                 Log.e(TAG, "Failed to parse query log", e)
                 emptyList()
@@ -203,6 +303,34 @@ class SanadManager(private val context: Context) : LifecycleObserver {
             } catch (e: Throwable) {
                 Log.e(TAG, "Failed to get custom rules", e)
                 emptyList()
+            }
+        }
+    }
+
+    /**
+     * Remove a custom rule by its position in the configured list.
+     */
+    suspend fun removeCustomRule(index: Int): Boolean {
+        return withContext(Dispatchers.IO) {
+            try {
+                sanadCore.removeCustomRule(index)
+            } catch (e: Throwable) {
+                Log.e(TAG, "Failed to remove custom rule", e)
+                false
+            }
+        }
+    }
+
+    /**
+     * Re-read the configured sources for one filter list.
+     */
+    suspend fun updateFilterList(name: String): Boolean {
+        return withContext(Dispatchers.IO) {
+            try {
+                sanadCore.updateFilterList(name)
+            } catch (e: Throwable) {
+                Log.e(TAG, "Failed to update filter list", e)
+                false
             }
         }
     }
@@ -300,27 +428,32 @@ class SanadManager(private val context: Context) : LifecycleObserver {
     )
 
     data class QueryLogEntry(
-        val timestamp: Long = 0,
+        val timestamp: String = "",
         val clientIp: String = "",
         val domain: String = "",
         val queryType: String = "",
         val responseCode: String = "",
         val latencyMs: Long = 0,
         val cached: Boolean = false,
-        val blocked: Boolean = false
+        val blocked: Boolean = false,
+        val protocol: String = "",
+        val upstream: String? = null
     )
 
     data class CustomRule(
+        val ruleType: String = "domain",
         val pattern: String = "",
         val action: String = "",
-        val comment: String = ""
+        val comment: String? = null
     )
 
     data class FilterList(
         val name: String = "",
-        val url: String = "",
+        val url: String? = null,
+        val path: String? = null,
         val enabled: Boolean = false,
-        val rulesCount: Long = 0
+        val format: String = "adguard",
+        val updateIntervalHours: Int = 0
     )
 
     enum class FilterAction {

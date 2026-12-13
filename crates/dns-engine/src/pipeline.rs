@@ -3,6 +3,8 @@
 use anyhow::Result;
 use hickory_proto::op::{Message, MessageType, OpCode, ResponseCode};
 use hickory_proto::rr::RecordType;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use tracing::{debug, trace};
 
@@ -51,15 +53,8 @@ impl Pipeline {
     ) -> Result<QueryResult> {
         trace!("Pipeline start for query ID {}", request.metadata.id);
 
-        // Step 1: Check cache first (for performance)
-        if policy.enable_cache {
-            if let Some(cached_response) = self.check_cache(&request, &context).await? {
-                trace!("Cache hit for query ID {}", request.metadata.id);
-                return Ok(QueryResult::Cached(cached_response));
-            }
-        }
-
-        // Step 2: Apply filtering (blocklists, parental control, safe search)
+        // Step 1: Apply filtering before any cache lookup. A cached answer
+        // must never bypass the current policy or a freshly updated blocklist.
         if policy.filtering {
             if let Some(blocked_response) =
                 self.apply_filtering(&request, &context, &policy).await?
@@ -69,10 +64,32 @@ impl Pipeline {
             }
         }
 
+        // Step 2: Check cache using a policy-aware key.
+        if policy.enable_cache {
+            if let Some(cached_response) = self.check_cache(&request, &context, &policy).await? {
+                // Cached answers still pass response policy checks (CNAMEs).
+                if policy.filtering {
+                    if let Some(blocked) = self
+                        .post_resolution_filter(&cached_response, &context, &policy)
+                        .await?
+                    {
+                        debug!(
+                            "Cached response blocked by post-resolution filter: ID {}",
+                            request.metadata.id
+                        );
+                        return Ok(QueryResult::Blocked(blocked));
+                    }
+                }
+                trace!("Cache hit for query ID {}", request.metadata.id);
+                return Ok(QueryResult::Cached(cached_response));
+            }
+        }
+
         // Step 3: Apply safe search rewrites
         if policy.safe_search {
             let _ = self.apply_safe_search(&request, &context).await?;
-            // Safe search rewriting is a stub; no recursive re-run yet.
+            // Safe search rewriting is not implemented; validation rejects
+            // enabling it rather than silently doing nothing.
         }
 
         // Step 4: Apply parental control
@@ -115,9 +132,10 @@ impl Pipeline {
             }
         }
 
-        // Step 8: Cache the response
+        // Step 8: Cache the response under the same policy-aware key.
         if policy.enable_cache && response.metadata.response_code == ResponseCode::NoError {
-            self.cache_response(&request, &response).await?;
+            self.cache_response(&request, &context, &policy, &response)
+                .await?;
         }
 
         Ok(QueryResult::Resolved(response))
@@ -127,17 +145,12 @@ impl Pipeline {
     async fn check_cache(
         &self,
         request: &Message,
-        _context: &QueryContext,
+        context: &QueryContext,
+        policy: &ClientPolicy,
     ) -> Result<Option<Message>> {
-        let question = request.queries.first();
-        if question.is_none() {
+        let Some(key) = build_cache_key(request, context, policy) else {
             return Ok(None);
-        }
-
-        let key = DnsCacheKey::simple(
-            &question.unwrap().name.to_string(),
-            question.unwrap().query_type,
-        );
+        };
 
         if let Some(entry) = self.cache.get(&key) {
             if !entry.is_expired(self.cache.ttl_policy()) {
@@ -170,20 +183,33 @@ impl Pipeline {
         &self,
         request: &Message,
         _context: &QueryContext,
-        _policy: &ClientPolicy,
+        policy: &ClientPolicy,
     ) -> Result<Option<Message>> {
         for question in request.queries.iter() {
-            let domain = question.name.to_string();
+            let domain = question.name.to_string().trim_end_matches('.').to_string();
+
+            // Explicit allow rules in the client policy take precedence over
+            // blocklists, matching the documented exception behavior.
+            if policy.is_explicitly_allowed(&domain) {
+                continue;
+            }
+
+            // Policy-level blocked domains (exact or suffix match).
+            if !policy.is_domain_allowed(&domain) {
+                return Ok(Some(
+                    self.build_blocked_response(request, ResponseCode::NXDomain),
+                ));
+            }
 
             match self.filter_engine.evaluate(&domain) {
-                FilterDecision::Blocked => {
+                FilterDecision::Blocked | FilterDecision::Redirected(_) => {
+                    // DNS-level redirect targets are not implemented in this
+                    // release. Fail closed by blocking instead of allowing.
                     return Ok(Some(
                         self.build_blocked_response(request, ResponseCode::NXDomain),
                     ));
                 }
-                FilterDecision::Allowed | FilterDecision::Redirected(_) => {
-                    continue;
-                }
+                FilterDecision::Allowed => continue,
             }
         }
 
@@ -274,7 +300,9 @@ impl Pipeline {
             if answer.record_type() == RecordType::CNAME {
                 if let hickory_proto::rr::RData::CNAME(cname) = &answer.data {
                     let target = cname.to_string();
-                    if self.filter_engine.evaluate(&target) == FilterDecision::Blocked {
+                    if self.filter_engine.evaluate(target.trim_end_matches('.'))
+                        == FilterDecision::Blocked
+                    {
                         return Ok(Some(self.build_blocked_response_from_response(
                             response,
                             ResponseCode::NXDomain,
@@ -288,16 +316,16 @@ impl Pipeline {
     }
 
     /// Cache a successful response
-    async fn cache_response(&self, request: &Message, response: &Message) -> Result<()> {
-        let question = request.queries.first();
-        if question.is_none() {
+    async fn cache_response(
+        &self,
+        request: &Message,
+        context: &QueryContext,
+        policy: &ClientPolicy,
+        response: &Message,
+    ) -> Result<()> {
+        let Some(key) = build_cache_key(request, context, policy) else {
             return Ok(());
-        }
-
-        let key = DnsCacheKey::simple(
-            &question.unwrap().name.to_string(),
-            question.unwrap().query_type,
-        );
+        };
 
         let records: Vec<_> = response.answers.to_vec();
         if records.is_empty() {
@@ -307,7 +335,7 @@ impl Pipeline {
         let ttl = records.iter().map(|r| r.ttl).min().unwrap_or(3600);
 
         let entry = dns_cache::DnsCacheEntry::new(
-            records, ttl, false, // dnssec_validated - would be set after DNSSEC validation
+            records, ttl, false, // dnssec_validated - DNSSEC is not implemented
             false, // is_negative
             None,
         );
@@ -359,24 +387,149 @@ impl Pipeline {
     }
 }
 
+/// Stable fingerprint of the client policy fields that affect resolution.
+fn policy_fingerprint(policy: &ClientPolicy) -> String {
+    let mut hasher = DefaultHasher::new();
+    policy.use_global.hash(&mut hasher);
+    policy.filtering.hash(&mut hasher);
+    policy.parental_control.hash(&mut hasher);
+    policy.safe_search.hash(&mut hasher);
+    policy.enable_cache.hash(&mut hasher);
+
+    for list in [
+        &policy.blocked_services,
+        &policy.allowed_domains,
+        &policy.blocked_domains,
+        &policy.upstream_servers,
+        &policy.blocked_categories,
+        &policy.allowed_categories,
+    ] {
+        let mut list = list.clone();
+        list.sort();
+        list.hash(&mut hasher);
+    }
+
+    policy.timezone.hash(&mut hasher);
+    if let Some(schedule) = &policy.schedule {
+        schedule.enabled.hash(&mut hasher);
+        schedule.timezone.hash(&mut hasher);
+        for rule in &schedule.rules {
+            rule.days.hash(&mut hasher);
+            rule.start.hash(&mut hasher);
+            rule.end.hash(&mut hasher);
+            format!("{:?}", rule.action).hash(&mut hasher);
+        }
+    }
+
+    format!("{:016x}", hasher.finish())
+}
+
+/// Upstream view identifier for the policy (split-horizon safety).
+fn upstream_view(policy: &ClientPolicy) -> String {
+    if policy.upstream_servers.is_empty() {
+        return "global".to_string();
+    }
+
+    let mut upstreams = policy.upstream_servers.clone();
+    upstreams.sort();
+    upstreams.join(",")
+}
+
+/// Build a cache key that includes every context which can change an answer.
+fn build_cache_key(
+    request: &Message,
+    context: &QueryContext,
+    policy: &ClientPolicy,
+) -> Option<DnsCacheKey> {
+    let question = request.queries.first()?;
+    let dnssec_flags = u16::from(request.metadata.authentic_data)
+        | (u16::from(request.metadata.checking_disabled) << 1);
+
+    Some(DnsCacheKey::new(
+        question.name.clone(),
+        question.query_type,
+        u16::from(question.query_class),
+        upstream_view(policy),
+        dnssec_flags,
+        context.ecs.as_ref().map(|ecs| format!("{ecs:?}")),
+        Some(policy_fingerprint(policy)),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
-    use hickory_proto::op::Message;
+    use super::*;
+    use hickory_proto::op::Query;
+
+    fn request(name: &str) -> Message {
+        let mut message = Message::new(1, MessageType::Query, OpCode::Query);
+        message.metadata.id = 1;
+        message.add_query(Query::query(
+            name.parse().expect("valid name"),
+            RecordType::A,
+        ));
+        message
+    }
 
     #[test]
-    fn test_build_blocked_response() {
-        let mut request = Message::new(
-            0,
-            hickory_proto::op::MessageType::Query,
-            hickory_proto::op::OpCode::Query,
-        );
-        request.metadata.id = 1234;
-        request.add_query(hickory_proto::op::Query::query(
-            "example.com".parse().unwrap(),
-            hickory_proto::rr::RecordType::A,
-        ));
+    fn cache_key_differs_by_policy() {
+        let request = request("example.com");
+        let context = QueryContext::default();
+        let base = ClientPolicy::default();
+        let mut blocked = base.clone();
+        blocked.blocked_domains.push("example.com".to_string());
 
-        // Can't easily test without full setup, but structure is correct
-        assert_eq!(request.metadata.id, 1234);
+        assert_ne!(
+            build_cache_key(&request, &context, &base),
+            build_cache_key(&request, &context, &blocked)
+        );
+    }
+
+    #[test]
+    fn cache_key_differs_by_upstream_set() {
+        let request = request("example.com");
+        let context = QueryContext::default();
+        let base = ClientPolicy::default();
+        let mut custom = base.clone();
+        custom.upstream_servers.push("9.9.9.9:53".to_string());
+
+        assert_ne!(
+            build_cache_key(&request, &context, &base),
+            build_cache_key(&request, &context, &custom)
+        );
+    }
+
+    #[test]
+    fn cache_key_is_stable_for_same_policy() {
+        let context = QueryContext::default();
+        let policy = ClientPolicy::default();
+
+        assert_eq!(
+            build_cache_key(&request("example.com"), &context, &policy),
+            build_cache_key(&request("example.com"), &context, &policy)
+        );
+    }
+
+    #[test]
+    fn cache_key_ignores_query_id() {
+        let context = QueryContext::default();
+        let policy = ClientPolicy::default();
+        let mut first = request("example.com");
+        let mut second = request("example.com");
+        first.metadata.id = 1;
+        second.metadata.id = 4242;
+
+        assert_eq!(
+            build_cache_key(&first, &context, &policy),
+            build_cache_key(&second, &context, &policy)
+        );
+    }
+
+    #[test]
+    fn cache_key_requires_a_question() {
+        let message = Message::new(1, MessageType::Query, OpCode::Query);
+        assert!(
+            build_cache_key(&message, &QueryContext::default(), &ClientPolicy::default()).is_none()
+        );
     }
 }

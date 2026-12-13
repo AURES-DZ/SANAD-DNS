@@ -27,3 +27,4 @@ diagnostic-engine = { path = "../diagnostic-engine" }
 uuid = { version = "1", features = ["v4", "serde"] }
 tower = { workspace = true }
 tower-http = { version = "0.6", features = ["cors", "trace"] }
+subtle = { workspace = true }

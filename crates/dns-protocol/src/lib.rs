@@ -63,6 +63,9 @@ pub trait RequestHandler: Send + Sync {
 /// Unified DNS server trait
 #[async_trait::async_trait]
 pub trait DnsServer: Send + Sync {
+    /// Bind the listener. Must succeed before `start` is called.
+    async fn bind(&mut self) -> Result<()>;
+
     /// Start the server
     async fn start(&mut self) -> Result<()>;
 
@@ -76,40 +79,17 @@ pub trait DnsServer: Send + Sync {
     fn protocol(&self) -> DnsProtocol;
 }
 
-/// Server handle for managing a running DNS server
-pub struct ServerHandle {
-    pub protocol: DnsProtocol,
-    pub local_addr: std::net::SocketAddr,
-    pub shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
-    pub join_handle: tokio::task::JoinHandle<Result<()>>,
-}
-
-impl ServerHandle {
-    /// Wait for the server to finish
-    pub async fn wait(self) -> Result<()> {
-        self.join_handle.await?
-    }
-
-    /// Gracefully shutdown the server
-    pub async fn shutdown(mut self) -> Result<()> {
-        if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(());
-        }
-        self.wait().await
-    }
-}
-
 /// Multi-protocol DNS server manager
 pub struct DnsServerManager {
     servers: Vec<Box<dyn DnsServer>>,
-    handles: Vec<ServerHandle>,
+    started: Vec<Box<dyn DnsServer>>,
 }
 
 impl DnsServerManager {
     pub fn new() -> Self {
         Self {
             servers: Vec::new(),
-            handles: Vec::new(),
+            started: Vec::new(),
         }
     }
 
@@ -118,42 +98,35 @@ impl DnsServerManager {
         self.servers.push(server);
     }
 
-    /// Start all servers
+    /// Bind and start all servers.
+    ///
+    /// Binding happens synchronously here and any failure is returned to the
+    /// caller. Previously the daemon logged "servers started" even when every
+    /// listener had failed to bind.
     pub async fn start_all(&mut self) -> Result<()> {
         for mut server in self.servers.drain(..) {
-            let protocol = server.protocol();
+            let protocol = format!("{:?}", server.protocol());
+            server
+                .bind()
+                .await
+                .map_err(|error| anyhow::anyhow!("failed to bind {protocol} server: {error}"))?;
             let local_addr = server.local_addr();
-
-            let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-
-            let handle = tokio::spawn(async move {
-                tokio::select! {
-                    result = server.start() => result,
-                    _ = shutdown_rx => Ok(()),
-                }
-            });
-
-            self.handles.push(ServerHandle {
-                protocol,
-                local_addr,
-                shutdown_tx: Some(shutdown_tx),
-                join_handle: handle,
-            });
+            server
+                .start()
+                .await
+                .map_err(|error| anyhow::anyhow!("failed to start {protocol} server: {error}"))?;
+            tracing::info!("{protocol} DNS server ready on {local_addr}");
+            self.started.push(server);
         }
         Ok(())
     }
 
-    /// Stop all servers
+    /// Stop all running servers.
     pub async fn stop_all(&mut self) -> Result<()> {
-        for handle in self.handles.drain(..) {
-            handle.shutdown().await?;
+        for mut server in self.started.drain(..) {
+            server.stop().await?;
         }
         Ok(())
-    }
-
-    /// Get running server handles
-    pub fn handles(&self) -> &[ServerHandle] {
-        &self.handles
     }
 }
 
