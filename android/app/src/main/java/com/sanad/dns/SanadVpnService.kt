@@ -45,6 +45,7 @@ class SanadVpnService : VpnService() {
 
     @Volatile
     private var running = false
+    private val starting = java.util.concurrent.atomic.AtomicBoolean(false)
     private var vpnInterface: ParcelFileDescriptor? = null
 
     companion object {
@@ -81,8 +82,14 @@ class SanadVpnService : VpnService() {
         createNotificationChannel()
         startForeground(notificationId, buildNotification())
 
-        if (!running) {
-            scope.launch { startTunnel() }
+        if (!running && starting.compareAndSet(false, true)) {
+            scope.launch {
+                try {
+                    startTunnel()
+                } finally {
+                    starting.set(false)
+                }
+            }
         }
         return START_NOT_STICKY
     }

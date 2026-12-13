@@ -11,7 +11,9 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
             
-            val prefs = context.getSharedPreferences("sanad_prefs", Context.MODE_PRIVATE)
+            // The Settings screen writes to the default preference file, so
+            // read the same file here instead of the unused `sanad_prefs`.
+            val prefs = android.preference.PreferenceManager.getDefaultSharedPreferences(context)
             // Auto-start is opt-in. The MVP never starts the engine or VPN on boot
             // unless the user explicitly enabled it.
             val autoStart = prefs.getBoolean("auto_start", false)

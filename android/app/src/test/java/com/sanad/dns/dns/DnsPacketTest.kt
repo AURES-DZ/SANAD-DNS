@@ -127,12 +127,13 @@ class DnsPacketTest {
         val response = DnsPacket.buildServfail(queryPayload)
 
         assertNotNull(response)
-        assertEquals(0x12, response!![0].toInt() and 0xFF)
-        assertEquals(0x34, response[1].toInt() and 0xFF)
-        assertEquals(0x80, response[2].toInt() and 0x80)
-        assertEquals(0x02, response[3].toInt() and 0x0F)
-        assertEquals(1, u16(response, 4))
-        assertEquals(0, u16(response, 6))
+        val body = response!!
+        assertEquals(0x12, body[0].toInt() and 0xFF)
+        assertEquals(0x34, body[1].toInt() and 0xFF)
+        assertEquals(0x80, body[2].toInt() and 0x80)
+        assertEquals(0x02, body[3].toInt() and 0x0F)
+        assertEquals(1, u16(body, 4))
+        assertEquals(0, u16(body, 6))
     }
 
     private fun ipChecksum(packet: ByteArray): Int = checksum(packet, 0, 20, 0)

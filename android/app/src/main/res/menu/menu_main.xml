@@ -9,18 +9,6 @@
         app:showAsAction="ifRoom" />
     
     <item
-        android:id="@+id/action_export_config"
-        android:icon="@drawable/ic_export"
-        android:title="@string/export_config"
-        app:showAsAction="never" />
-    
-    <item
-        android:id="@+id/action_import_config"
-        android:icon="@drawable/ic_import"
-        android:title="@string/import_config"
-        app:showAsAction="never" />
-    
-    <item
         android:id="@+id/action_about"
         android:icon="@drawable/ic_info"
         android:title="@string/about"

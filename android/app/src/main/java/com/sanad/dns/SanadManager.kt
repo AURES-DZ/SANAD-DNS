@@ -31,6 +31,7 @@ class SanadManager(private val context: Context) : LifecycleObserver {
     private val gson = Gson()
 
     // Engine state
+    @Volatile
     private var isRunning = false
 
     // Callbacks
@@ -41,7 +42,12 @@ class SanadManager(private val context: Context) : LifecycleObserver {
     private val backgroundScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     init {
-        ProcessLifecycleOwner.get().lifecycle.addObserver(this)
+        // Lifecycle observers must be registered from the main thread. The VPN
+        // and boot services create the manager from IO threads, so only attach
+        // the observer when construction already happens on main.
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            ProcessLifecycleOwner.get().lifecycle.addObserver(this)
+        }
     }
 
     companion object {
@@ -130,6 +136,11 @@ class SanadManager(private val context: Context) : LifecycleObserver {
     }
 
     /**
+     * Whether the native engine is currently initialized in this process.
+     */
+    fun isEngineRunning(): Boolean = isRunning
+
+    /**
      * Stop the DNS engine
      */
     fun stop() {
@@ -201,9 +212,50 @@ class SanadManager(private val context: Context) : LifecycleObserver {
     ): List<QueryLogEntry> {
         return withContext(Dispatchers.IO) {
             try {
-                val json = sanadCore.queryLog(limit, offset, clientIp.orEmpty(), domain.orEmpty()) ?: return@withContext emptyList()
-                val type = object : TypeToken<List<QueryLogEntry>>() {}.type
-                gson.fromJson(json, type) ?: emptyList()
+                val json = sanadCore.queryLog(limit, offset, clientIp.orEmpty(), domain.orEmpty())
+                    ?: return@withContext emptyList()
+                // The native log serializes chrono timestamps and snake_case
+                // fields, so parse explicitly instead of relying on Gson field
+                // name/type matching.
+                val array = com.google.gson.JsonParser.parseString(json).asJsonArray
+                array.mapNotNull { element ->
+                    runCatching {
+                        val entry = element.asJsonObject
+                        fun string(name: String): String {
+                            val value = entry.get(name) ?: return ""
+                            return if (value.isJsonNull) "" else value.asString
+                        }
+                        fun nullableString(name: String): String? {
+                            val value = entry.get(name) ?: return null
+                            return if (value.isJsonNull) null else value.asString
+                        }
+                        QueryLogEntry(
+                            timestamp = string("timestamp"),
+                            clientIp = string("client_ip"),
+                            domain = string("domain"),
+                            queryType = string("qtype"),
+                            responseCode = entry.get("rcode")
+                                ?.takeUnless { it.isJsonNull }
+                                ?.asInt
+                                ?.toString()
+                                .orEmpty(),
+                            latencyMs = entry.get("latency_ms")
+                                ?.takeUnless { it.isJsonNull }
+                                ?.asLong
+                                ?: 0L,
+                            cached = entry.get("from_cache")
+                                ?.takeUnless { it.isJsonNull }
+                                ?.asBoolean
+                                ?: false,
+                            blocked = entry.get("blocked")
+                                ?.takeUnless { it.isJsonNull }
+                                ?.asBoolean
+                                ?: false,
+                            protocol = string("protocol"),
+                            upstream = nullableString("upstream")
+                        )
+                    }.getOrNull()
+                }
             } catch (e: Throwable) {
                 Log.e(TAG, "Failed to parse query log", e)
                 emptyList()
@@ -376,14 +428,16 @@ class SanadManager(private val context: Context) : LifecycleObserver {
     )
 
     data class QueryLogEntry(
-        val timestamp: Long = 0,
+        val timestamp: String = "",
         val clientIp: String = "",
         val domain: String = "",
         val queryType: String = "",
         val responseCode: String = "",
         val latencyMs: Long = 0,
         val cached: Boolean = false,
-        val blocked: Boolean = false
+        val blocked: Boolean = false,
+        val protocol: String = "",
+        val upstream: String? = null
     )
 
     data class CustomRule(
