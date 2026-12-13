@@ -88,6 +88,39 @@ impl SanadDnsEngine {
         self.engine.cache()
     }
 
+    /// Snapshot of the active configuration.
+    pub fn config(&self) -> config_engine::SanadConfig {
+        self.engine.config()
+    }
+
+    /// Custom rules currently configured.
+    pub fn custom_rules(&self) -> Vec<config_engine::FilterRuleConfig> {
+        self.engine.custom_rules()
+    }
+
+    /// Add a custom rule to the live engine.
+    pub fn add_custom_rule(&self, rule: config_engine::FilterRuleConfig) -> Result<()> {
+        self.engine.add_custom_rule(rule)
+    }
+
+    /// Remove a custom rule by index from the live engine.
+    pub fn remove_custom_rule(
+        &self,
+        index: usize,
+    ) -> Result<config_engine::FilterRuleConfig> {
+        self.engine.remove_custom_rule(index)
+    }
+
+    /// Configured filter lists.
+    pub fn filter_lists(&self) -> Vec<config_engine::FilterListConfig> {
+        self.engine.filter_lists()
+    }
+
+    /// Re-read configured filter sources and apply them atomically.
+    pub async fn update_filter_list(&self, name: &str) -> Result<()> {
+        self.engine.update_filter_list(name).await
+    }
+
     /// Get the filter engine
     pub fn filter_engine(&self) -> Arc<FilterEngine> {
         self.engine.filter_engine()

@@ -208,6 +208,34 @@ class SanadManager(private val context: Context) : LifecycleObserver {
     }
 
     /**
+     * Remove a custom rule by its position in the configured list.
+     */
+    suspend fun removeCustomRule(index: Int): Boolean {
+        return withContext(Dispatchers.IO) {
+            try {
+                sanadCore.removeCustomRule(index)
+            } catch (e: Throwable) {
+                Log.e(TAG, "Failed to remove custom rule", e)
+                false
+            }
+        }
+    }
+
+    /**
+     * Re-read the configured sources for one filter list.
+     */
+    suspend fun updateFilterList(name: String): Boolean {
+        return withContext(Dispatchers.IO) {
+            try {
+                sanadCore.updateFilterList(name)
+            } catch (e: Throwable) {
+                Log.e(TAG, "Failed to update filter list", e)
+                false
+            }
+        }
+    }
+
+    /**
      * Get filter lists
      */
     suspend fun getFilterLists(): List<FilterList> {
@@ -311,16 +339,19 @@ class SanadManager(private val context: Context) : LifecycleObserver {
     )
 
     data class CustomRule(
+        val ruleType: String = "domain",
         val pattern: String = "",
         val action: String = "",
-        val comment: String = ""
+        val comment: String? = null
     )
 
     data class FilterList(
         val name: String = "",
-        val url: String = "",
+        val url: String? = null,
+        val path: String? = null,
         val enabled: Boolean = false,
-        val rulesCount: Long = 0
+        val format: String = "adguard",
+        val updateIntervalHours: Int = 0
     )
 
     enum class FilterAction {

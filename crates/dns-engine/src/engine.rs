@@ -502,6 +502,73 @@ impl DnsEngine {
         self.cache.clone()
     }
 
+    /// Snapshot of the active configuration.
+    pub fn config(&self) -> SanadConfig {
+        self.config.read().clone()
+    }
+
+    /// Custom rules currently configured (live view).
+    pub fn custom_rules(&self) -> Vec<config_engine::FilterRuleConfig> {
+        self.config.read().filtering.custom_rules.clone()
+    }
+
+    /// Add a custom rule to the live filter index and the active config.
+    ///
+    /// The caller is responsible for persisting the returned config (for
+    /// example through `config_engine::persist_custom_rules`). If compiling
+    /// the rule fails, neither the index nor the config is changed.
+    pub fn add_custom_rule(&self, rule: config_engine::FilterRuleConfig) -> Result<()> {
+        let line = crate::filters::custom_rule_line(&rule)?;
+        self.filter_engine.add_rule(&line)?;
+        self.config.write().filtering.custom_rules.push(rule);
+        Ok(())
+    }
+
+    /// Remove a custom rule by its position in the configured list.
+    pub fn remove_custom_rule(
+        &self,
+        index: usize,
+    ) -> Result<config_engine::FilterRuleConfig> {
+        let rule = {
+            let config = self.config.read();
+            config
+                .filtering
+                .custom_rules
+                .get(index)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("custom rule index {index} is out of range"))?
+        };
+
+        self.filter_engine.remove_rule(&rule.pattern)?;
+        let mut config = self.config.write();
+        config.filtering.custom_rules.remove(index);
+        Ok(rule)
+    }
+
+    /// Configured filter lists (live view).
+    pub fn filter_lists(&self) -> Vec<config_engine::FilterListConfig> {
+        self.config.read().filtering.filter_lists.clone()
+    }
+
+    /// Re-read every configured source so a changed local file or a new
+    /// HTTPS copy is applied atomically. Fails without replacing the current
+    /// snapshot if any source cannot be loaded.
+    pub async fn update_filter_list(&self, name: &str) -> Result<()> {
+        let config = self.config();
+        if !config
+            .filtering
+            .filter_lists
+            .iter()
+            .any(|list| list.name == name)
+        {
+            anyhow::bail!("filter list '{name}' is not configured");
+        }
+        if !config.filtering.filter_lists.iter().any(|list| list.name == name && list.enabled) {
+            anyhow::bail!("filter list '{name}' is disabled");
+        }
+        self.reload_config(config).await
+    }
+
     /// Get the filter engine
     pub fn filter_engine(&self) -> Arc<FilterEngine> {
         self.filter_engine.clone()
@@ -702,5 +769,151 @@ mod tests {
         assert!(buckets.allow_query(client, &limit));
         assert!(buckets.allow_query(client, &limit));
         assert!(!buckets.allow_query(client, &limit));
+    }
+
+    fn test_config() -> SanadConfig {
+        let mut config = SanadConfig::default();
+        config.query_log.enabled = false;
+        config.query_log.path = std::env::temp_dir()
+            .join(format!("sanad-engine-test-{}.log", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
+        config.dns.rebinding_protection = false;
+        config.dns.upstream_servers = vec![config_engine::UpstreamConfig::new("127.0.0.1:9")];
+        config
+    }
+
+    fn domain_rule(pattern: &str, action: config_engine::FilterAction) -> config_engine::FilterRuleConfig {
+        config_engine::FilterRuleConfig {
+            rule_type: config_engine::FilterRuleType::Domain,
+            pattern: pattern.to_string(),
+            action,
+            comment: None,
+        }
+    }
+
+    fn query(name: &str) -> Message {
+        let mut message = Message::new(1, MessageType::Query, OpCode::Query);
+        message.metadata.id = 1;
+        message.add_query(hickory_proto::op::Query::query(
+            name.parse().expect("valid name"),
+            RecordType::A,
+        ));
+        message
+    }
+
+    #[tokio::test]
+    async fn add_rule_changes_resolution() {
+        let engine = DnsEngine::new(test_config()).await.expect("engine");
+        assert_eq!(
+            engine.filter_engine().evaluate("ads.example"),
+            filter_index::FilterDecision::Allowed
+        );
+
+        engine
+            .add_custom_rule(domain_rule("ads.example", config_engine::FilterAction::Block))
+            .expect("add rule");
+
+        assert_eq!(
+            engine.filter_engine().evaluate("ads.example"),
+            filter_index::FilterDecision::Blocked
+        );
+        assert_eq!(engine.custom_rules().len(), 1);
+
+        let context = QueryContext::new(
+            "127.0.0.1:1234".parse().expect("addr"),
+            dns_protocol::DnsProtocol::Udp,
+            query("ads.example"),
+        );
+        let response = engine
+            .process(query("ads.example"), context)
+            .await
+            .expect("blocked response");
+        assert_eq!(
+            response.metadata.response_code,
+            hickory_proto::op::ResponseCode::NXDomain
+        );
+    }
+
+    #[tokio::test]
+    async fn remove_rule_restores_resolution() {
+        let engine = DnsEngine::new(test_config()).await.expect("engine");
+        engine
+            .add_custom_rule(domain_rule("ads.example", config_engine::FilterAction::Block))
+            .expect("add rule");
+        assert_eq!(
+            engine.filter_engine().evaluate("ads.example"),
+            filter_index::FilterDecision::Blocked
+        );
+
+        let removed = engine.remove_custom_rule(0).expect("remove rule");
+        assert_eq!(removed.pattern, "ads.example");
+        assert!(engine.custom_rules().is_empty());
+        assert_eq!(
+            engine.filter_engine().evaluate("ads.example"),
+            filter_index::FilterDecision::Allowed
+        );
+        assert!(engine.remove_custom_rule(0).is_err());
+    }
+
+    #[tokio::test]
+    async fn list_filter_lists_returns_configured_entries() {
+        let mut config = test_config();
+        config
+            .filtering
+            .filter_lists
+            .push(config_engine::FilterListConfig {
+                name: "local".into(),
+                url: None,
+                path: Some("/tmp/does-not-matter.list".into()),
+                enabled: false,
+                update_interval_hours: 0,
+                format: config_engine::FilterListFormat::Domain,
+            });
+        let engine = DnsEngine::new(config).await.expect("engine");
+
+        let lists = engine.filter_lists();
+        assert_eq!(lists.len(), 1);
+        assert_eq!(lists[0].name, "local");
+        assert!(!lists[0].enabled);
+    }
+
+    #[tokio::test]
+    async fn update_filter_list_reports_download_failure() {
+        let dir = std::env::temp_dir().join(format!(
+            "sanad-list-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("block.list");
+        std::fs::write(&path, "ads.example\n").expect("seed list");
+
+        let mut config = test_config();
+        config
+            .filtering
+            .filter_lists
+            .push(config_engine::FilterListConfig {
+                name: "local".into(),
+                url: None,
+                path: Some(path.to_string_lossy().into_owned()),
+                enabled: true,
+                update_interval_hours: 0,
+                format: config_engine::FilterListFormat::Domain,
+            });
+        let engine = DnsEngine::new(config).await.expect("engine");
+        assert_eq!(
+            engine.filter_engine().evaluate("ads.example"),
+            filter_index::FilterDecision::Blocked
+        );
+
+        std::fs::remove_file(&path).expect("remove list");
+        assert!(engine.update_filter_list("local").await.is_err());
+        assert!(engine.update_filter_list("missing").await.is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

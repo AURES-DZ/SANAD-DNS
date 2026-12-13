@@ -166,7 +166,7 @@ fn convert_list(format: &FilterListFormat, text: &str, name: &str) -> Result<Vec
     Ok(lines)
 }
 
-fn custom_rule_line(rule: &FilterRuleConfig) -> Result<String> {
+pub(crate) fn custom_rule_line(rule: &FilterRuleConfig) -> Result<String> {
     if matches!(rule.action, FilterAction::Redirect) {
         bail!(
             "redirect rule '{}' is not supported in this release",
