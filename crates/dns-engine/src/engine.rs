@@ -2,11 +2,13 @@
 
 use anyhow::Result;
 use hickory_proto::op::{Message, MessageType, OpCode, ResponseCode};
-use hickory_proto::rr::RecordType;
+use hickory_proto::rr::{RData, Record, RecordType};
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
+use tokio::sync::Semaphore;
 use tracing::{info, warn};
 
 use crate::context::QueryContext;
@@ -19,7 +21,7 @@ use dns_resolver::resolver::{
 };
 use dns_resolver::selection::UpstreamSelectionStrategy;
 use dns_resolver::DnsResolver;
-use filter_index::{FilterEngine, FilterIndex};
+use filter_index::FilterEngine;
 use policy_engine::PolicyEngine;
 use query_logger::QueryLogger;
 
@@ -34,6 +36,8 @@ pub struct DnsEngine {
     query_logger: Arc<QueryLogger>,
     policy_engine: Arc<PolicyEngine>,
     stats: Arc<EngineStatsInner>,
+    request_limit: Arc<Semaphore>,
+    rate_limiter: parking_lot::Mutex<HashMap<IpAddr, RateBucket>>,
 }
 
 #[derive(Debug, Default)]
@@ -51,19 +55,10 @@ struct EngineStatsInner {
 }
 
 impl DnsEngine {
-    #[allow(clippy::await_holding_lock)]
     pub async fn new(config: SanadConfig) -> Result<Self> {
-        let config = Arc::new(parking_lot::RwLock::new(config));
-
-        // Initialize filter engine with empty index
-        let filter_index = FilterIndex::empty()?;
-        {
-            let cfg = config.read();
-            for rule in &cfg.filtering.custom_rules {
-                filter_index.add_rule(&rule.pattern)?;
-            }
-        }
+        let filter_index = crate::filters::load_filter_index(&config).await?;
         let filter_engine = Arc::new(FilterEngine::new(filter_index));
+        let config = Arc::new(parking_lot::RwLock::new(config));
 
         // Initialize cache
         let cache = Arc::new(DnsCache::new(
@@ -73,11 +68,12 @@ impl DnsEngine {
         ));
 
         // Initialize resolver
-        let resolver_config = Self::build_resolver_config(&config, cache.clone());
+        let resolver_config = Self::build_resolver_config(&config.read(), cache.clone());
         let resolver = Arc::new(DnsResolver::new(resolver_config).await?);
 
         // Initialize query logger
-        let query_logger = QueryLogger::new(config.read().query_log.clone()).await?;
+        let query_log_config = config.read().query_log.clone();
+        let query_logger = QueryLogger::new(query_log_config).await?;
 
         // Initialize policy engine
         let policy_engine = Arc::new(PolicyEngine::new(&config.read()));
@@ -92,6 +88,7 @@ impl DnsEngine {
         );
 
         let stats = Arc::new(EngineStatsInner::default());
+        let max_requests = config.read().dns.max_concurrent_requests.max(1);
 
         Ok(Self {
             config,
@@ -102,14 +99,15 @@ impl DnsEngine {
             query_logger,
             policy_engine,
             stats,
+            request_limit: Arc::new(Semaphore::new(max_requests)),
+            rate_limiter: parking_lot::Mutex::new(HashMap::new()),
         })
     }
 
     fn build_resolver_config(
-        config: &Arc<parking_lot::RwLock<SanadConfig>>,
+        cfg: &SanadConfig,
         cache: Arc<DnsCache>,
     ) -> ResolverConfig {
-        let cfg = config.read();
         let upstreams: Vec<ResolverUpstreamConfig> = cfg
             .dns
             .upstream_servers
@@ -178,6 +176,34 @@ impl DnsEngine {
             .total_queries
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
+        // Enforce client ACL and rate limits before doing any DNS work.
+        let client_ip = context.client_addr.ip();
+        {
+            let config = self.config.read();
+            if !client_allowed(&config.dns, client_ip) {
+                warn!("Rejected DNS query from disallowed client {}", client_ip);
+                return Ok(Self::build_error_response(
+                    request.metadata.id,
+                    &request.queries,
+                    request.metadata.recursion_desired,
+                    ResponseCode::Refused,
+                ));
+            }
+            if let Some(limit) = &config.dns.ratelimit {
+                if !self.rate_limiter.lock().allow_query(client_ip, limit) {
+                    warn!("Rate limit exceeded for client {}", client_ip);
+                    return Ok(Self::build_error_response(
+                        request.metadata.id,
+                        &request.queries,
+                        request.metadata.recursion_desired,
+                        ResponseCode::Refused,
+                    ));
+                }
+            }
+        }
+
+        let _permit = self.request_limit.acquire().await?;
+
         // Extract logging data before context is moved
         let log_protocol = context.protocol;
         let log_client_id = context.client_ids.first().map(|id| id.value.clone());
@@ -204,18 +230,36 @@ impl DnsEngine {
             .first()
             .map(|q| q.query_type)
             .unwrap_or(RecordType::A);
-        let request_client_ip = request
-            .queries
-            .first()
-            .and_then(|q| q.name.to_string().parse::<IpAddr>().ok())
-            .map(|ip| ip.to_string())
-            .unwrap_or_else(|| "0.0.0.0".to_string());
+        let request_client_ip = context.client_addr.ip().to_string();
         let request_id = request.metadata.id;
         let request_recursion_desired = request.metadata.recursion_desired;
         let request_queries: Vec<hickory_proto::op::Query> = request.queries.to_vec();
 
         // Run pipeline
-        let result = self.pipeline.run(request, context, policy).await?;
+        let mut result = self.pipeline.run(request, context, policy).await?;
+
+        // Rebinding protection: refuse answers that point at private or
+        // special-use addresses when the operator enabled it.
+        if self.config.read().dns.rebinding_protection {
+            let blocked = match &result {
+                crate::QueryResult::Resolved(message) | crate::QueryResult::Cached(message) => {
+                    message.answers.iter().any(record_is_private)
+                }
+                _ => false,
+            };
+            if blocked {
+                warn!(
+                    "Rebinding protection blocked a private answer for {}",
+                    request_domain
+                );
+                result = crate::QueryResult::Blocked(Self::build_error_response(
+                    request_id,
+                    &request_queries,
+                    request_recursion_desired,
+                    ResponseCode::NXDomain,
+                ));
+            }
+        }
 
         // Update stats based on result
         match &result {
@@ -421,13 +465,32 @@ impl DnsEngine {
     }
 
     pub async fn reload_config(&self, config: SanadConfig) -> Result<()> {
-        // Update config
+        // Fields that require re-binding listeners or rebuilding upstream
+        // clients are not hot-reloadable. Report that honestly instead of
+        // claiming a successful reload that did not happen.
+        {
+            let current = self.config.read();
+            if current.dns.listen_address != config.dns.listen_address
+                || current.dns.port != config.dns.port
+                || current.dns.enable_doh != config.dns.enable_doh
+                || current.dns.enable_dot != config.dns.enable_dot
+                || current.dns.enable_doq != config.dns.enable_doq
+                || current.dns.enable_dnscrypt != config.dns.enable_dnscrypt
+            {
+                anyhow::bail!("listener settings changed; a restart is required");
+            }
+            if upstream_signature(&current) != upstream_signature(&config) {
+                anyhow::bail!("upstream servers changed; a restart is required");
+            }
+        }
+
+        // Compile first, swap only after success: a broken download keeps the
+        // previous working snapshot.
+        let lines = crate::filters::load_filter_lines(&config).await?;
+        self.filter_engine.reload(lines)?;
+
         *self.config.write() = config.clone();
-
-        // Update policy engine
         self.policy_engine.reload(config.clone());
-
-        // Update query logger
         self.query_logger.reload(config.query_log.clone()).await?;
 
         info!("Configuration reloaded");
@@ -455,6 +518,106 @@ impl DnsEngine {
     }
 }
 
+fn upstream_signature(config: &SanadConfig) -> Vec<(String, String)> {
+    config
+        .dns
+        .upstream_servers
+        .iter()
+        .map(|upstream| (upstream.address.clone(), upstream.protocol.to_string()))
+        .collect()
+}
+
+/// Exact-IP client ACL (wildcard `*` allowed).
+fn client_allowed(config: &config_engine::DnsConfig, ip: IpAddr) -> bool {
+    let ip = ip.to_string();
+    let matches = |list: &[String]| list.iter().any(|entry| entry == "*" || entry == &ip);
+
+    if !config.allowed_clients.is_empty() && !matches(&config.allowed_clients) {
+        return false;
+    }
+
+    !matches(&config.disallowed_clients)
+}
+
+fn record_is_private(record: &Record) -> bool {
+    match &record.data {
+        RData::A(address) => is_private_or_special(IpAddr::V4(address.0)),
+        RData::AAAA(address) => is_private_or_special(IpAddr::V6(address.0)),
+        _ => false,
+    }
+}
+
+/// Private, loopback, link-local, CGNAT, documentation, multicast, and
+/// reserved ranges that DNS rebinding attacks rely on.
+fn is_private_or_special(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(address) => {
+            let octets = address.octets();
+            address.is_private()
+                || address.is_loopback()
+                || address.is_link_local()
+                || address.is_unspecified()
+                || address.is_broadcast()
+                || address.is_multicast()
+                || address.is_documentation()
+                || (octets[0] == 100 && (64..=127).contains(&octets[1]))
+                || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
+                || (octets[0] == 198 && (18..=19).contains(&octets[1]))
+                || octets[0] >= 240
+        }
+        IpAddr::V6(address) => {
+            let segments = address.segments();
+            address.is_loopback()
+                || address.is_unspecified()
+                || address.is_multicast()
+                || (segments[0] & 0xfe00) == 0xfc00
+                || (segments[0] & 0xffc0) == 0xfe80
+                || (segments[0] == 0x2001 && segments[1] == 0x0db8)
+        }
+    }
+}
+
+struct RateBucket {
+    tokens: f64,
+    last: Instant,
+}
+
+trait RateLimitMap {
+    fn allow_query(&mut self, client: IpAddr, limit: &config_engine::RateLimitConfig) -> bool;
+}
+
+impl RateLimitMap for HashMap<IpAddr, RateBucket> {
+    fn allow_query(&mut self, client: IpAddr, limit: &config_engine::RateLimitConfig) -> bool {
+        if self.len() > 10_000 {
+            self.retain(|_, bucket| bucket.last.elapsed() < Duration::from_secs(60));
+        }
+
+        let key = if limit.per_client {
+            client
+        } else {
+            IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)
+        };
+
+        let bucket = self.entry(key).or_insert_with(|| RateBucket {
+            tokens: limit.burst as f64,
+            last: Instant::now(),
+        });
+
+        let now = Instant::now();
+        let elapsed = now.duration_since(bucket.last).as_secs_f64();
+        bucket.tokens =
+            (bucket.tokens + elapsed * limit.queries_per_sec as f64).min(limit.burst as f64);
+        bucket.last = now;
+
+        if bucket.tokens >= 1.0 {
+            bucket.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,5 +631,76 @@ mod tests {
 
         assert_eq!(response.metadata.id, 1234);
         assert_eq!(response.metadata.response_code, ResponseCode::ServFail);
+    }
+
+    #[test]
+    fn upstream_signature_tracks_protocol_changes() {
+        let base = SanadConfig::default();
+        let mut changed = base.clone();
+        changed.dns.upstream_servers[0].address = "9.9.9.9:53".to_string();
+
+        assert_ne!(upstream_signature(&base), upstream_signature(&changed));
+    }
+
+    #[test]
+    fn private_and_special_addresses_are_flagged() {
+        for address in [
+            "192.168.1.1",
+            "10.0.0.1",
+            "172.16.0.1",
+            "127.0.0.1",
+            "169.254.1.1",
+            "100.64.0.1",
+            "0.0.0.0",
+            "::1",
+            "fc00::1",
+            "fe80::1",
+            "2001:db8::1",
+        ] {
+            assert!(
+                is_private_or_special(address.parse().expect("ip")),
+                "{address} should be flagged"
+            );
+        }
+    }
+
+    #[test]
+    fn public_addresses_are_not_flagged() {
+        for address in ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111"] {
+            assert!(
+                !is_private_or_special(address.parse().expect("ip")),
+                "{address} should be allowed"
+            );
+        }
+    }
+
+    #[test]
+    fn acl_rejects_disallowed_client() {
+        let mut dns = config_engine::DnsConfig::default();
+        dns.disallowed_clients.push("10.0.0.9".to_string());
+
+        assert!(!client_allowed(&dns, "10.0.0.9".parse().expect("ip")));
+        assert!(client_allowed(&dns, "10.0.0.10".parse().expect("ip")));
+    }
+
+    #[test]
+    fn acl_allows_everything_when_empty() {
+        let dns = config_engine::DnsConfig::default();
+        assert!(client_allowed(&dns, "203.0.113.9".parse().expect("ip")));
+    }
+
+    #[test]
+    fn rate_bucket_enforces_burst() {
+        let mut buckets = HashMap::new();
+        let limit = config_engine::RateLimitConfig {
+            queries_per_sec: 1,
+            burst: 2,
+            per_client: true,
+        };
+        let client = "10.0.0.9".parse().expect("ip");
+
+        assert!(buckets.allow_query(client, &limit));
+        assert!(buckets.allow_query(client, &limit));
+        assert!(!buckets.allow_query(client, &limit));
     }
 }

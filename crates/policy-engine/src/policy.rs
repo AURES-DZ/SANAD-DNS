@@ -178,18 +178,23 @@ impl Default for ClientPolicy {
 }
 
 impl ClientPolicy {
+    /// Check if domain has an explicit allow rule.
+    pub fn is_explicitly_allowed(&self, domain: &str) -> bool {
+        self.allowed_domains
+            .iter()
+            .any(|allowed| domain_matches(domain, allowed))
+    }
+
     /// Check if domain is allowed
     pub fn is_domain_allowed(&self, domain: &str) -> bool {
         // Check allowed domains first (exceptions)
-        for allowed in &self.allowed_domains {
-            if domain.ends_with(allowed) || domain == *allowed {
-                return true;
-            }
+        if self.is_explicitly_allowed(domain) {
+            return true;
         }
 
         // Check blocked domains
         for blocked in &self.blocked_domains {
-            if domain.ends_with(blocked) || domain == *blocked {
+            if domain_matches(domain, blocked) {
                 return false;
             }
         }
@@ -244,6 +249,16 @@ impl ClientPolicy {
     }
 }
 
+/// Match an exact domain or a real subdomain (not a partial label).
+fn domain_matches(domain: &str, pattern: &str) -> bool {
+    let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+    let pattern = pattern.trim_end_matches('.').to_ascii_lowercase();
+    if pattern.is_empty() {
+        return false;
+    }
+    domain == pattern || domain.ends_with(&format!(".{pattern}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,5 +281,25 @@ mod tests {
         assert!(policy.is_domain_allowed("sub.example.com"));
         assert!(!policy.is_domain_allowed("bad.com"));
         assert!(!policy.is_domain_allowed("sub.bad.com"));
+    }
+
+    #[test]
+    fn test_domain_matching_requires_a_label_boundary() {
+        let mut policy = ClientPolicy::default();
+        policy.blocked_domains.push("example.com".to_string());
+
+        assert!(policy.is_domain_allowed("notexample.com"));
+        assert!(!policy.is_domain_allowed("sub.example.com"));
+    }
+
+    #[test]
+    fn test_explicit_allow_overrides_blocked_domain() {
+        let mut policy = ClientPolicy::default();
+        policy.blocked_domains.push("example.com".to_string());
+        policy.allowed_domains.push("safe.example.com".to_string());
+
+        assert!(policy.is_explicitly_allowed("safe.example.com"));
+        assert!(policy.is_domain_allowed("safe.example.com"));
+        assert!(!policy.is_domain_allowed("other.example.com"));
     }
 }

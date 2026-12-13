@@ -95,6 +95,19 @@ impl ConfigValidator {
                 )
                 .into());
             }
+            if ratelimit.burst == 0 {
+                return Err(ConfigError::InvalidValue(
+                    "dns.ratelimit.burst cannot be 0".into(),
+                )
+                .into());
+            }
+        }
+
+        if dns.max_concurrent_requests == 0 {
+            return Err(ConfigError::InvalidValue(
+                "dns.maxConcurrentRequests cannot be 0".into(),
+            )
+            .into());
         }
 
         Ok(())
@@ -136,6 +149,19 @@ impl ConfigValidator {
     }
 
     fn validate_filtering(&self, filtering: &FilteringConfig) -> Result<()> {
+        if filtering.parental_control.enabled {
+            return Err(ConfigError::InvalidValue(
+                "filtering.parentalControl is not implemented in this release; disable it".into(),
+            )
+            .into());
+        }
+        if filtering.safe_search.enabled {
+            return Err(ConfigError::InvalidValue(
+                "filtering.safeSearch is not implemented in this release; disable it".into(),
+            )
+            .into());
+        }
+
         // Validate custom rules
         for rule in &filtering.custom_rules {
             self.validate_filter_rule(rule)?;
@@ -181,6 +207,14 @@ impl ConfigValidator {
             return Err(
                 ConfigError::InvalidValue("filter rule pattern cannot be empty".into()).into(),
             );
+        }
+
+        if matches!(rule.action, FilterAction::Redirect) {
+            return Err(ConfigError::InvalidValue(format!(
+                "redirect rule '{}' is not implemented in this release",
+                rule.pattern
+            ))
+            .into());
         }
 
         // Validate regex patterns if applicable
@@ -511,5 +545,30 @@ mod tests {
     #[test]
     fn disabled_api_accepts_defaults() {
         assert!(validator().validate_http(&HttpConfig::default()).is_ok());
+    }
+
+    #[test]
+    fn rejects_safe_search_when_enabled() {
+        let mut filtering = FilteringConfig::default();
+        filtering.safe_search.enabled = true;
+        assert!(validator().validate_filtering(&filtering).is_err());
+    }
+
+    #[test]
+    fn rejects_parental_control_when_enabled() {
+        let mut filtering = FilteringConfig::default();
+        filtering.parental_control.enabled = true;
+        assert!(validator().validate_filtering(&filtering).is_err());
+    }
+
+    #[test]
+    fn rejects_redirect_custom_rule() {
+        let rule = FilterRuleConfig {
+            rule_type: FilterRuleType::Domain,
+            pattern: "example.com".to_string(),
+            action: FilterAction::Redirect,
+            comment: None,
+        };
+        assert!(validator().validate_filter_rule(&rule).is_err());
     }
 }

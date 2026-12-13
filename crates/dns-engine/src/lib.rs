@@ -9,6 +9,7 @@
 
 pub mod context;
 pub mod engine;
+pub mod filters;
 pub mod pipeline;
 
 pub use dns_protocol::DnsProtocol;

@@ -255,6 +255,26 @@ impl FilterEngine {
     pub fn remove_rule(&self, pattern: &str) -> Result<bool> {
         self.index.remove_rule(pattern)
     }
+
+    /// Atomically replace the whole snapshot from AdGuard-style lines.
+    /// The previous snapshot stays active if parsing or compilation fails.
+    pub fn reload<I, S>(&self, lines: I) -> Result<ReloadReport>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.index.reload(lines)
+    }
+
+    /// Atomically replace the whole snapshot from parsed rules.
+    pub fn reload_rules(&self, rules: Vec<FilterRule>) -> Result<()> {
+        self.index.reload_rules(rules)
+    }
+
+    /// Borrow the underlying index.
+    pub fn index(&self) -> &FilterIndex {
+        &self.index
+    }
 }
 
 #[cfg(test)]

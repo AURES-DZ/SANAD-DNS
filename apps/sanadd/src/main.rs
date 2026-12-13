@@ -78,6 +78,7 @@ async fn main() -> Result<()> {
         policy_engine: engine.policy_engine(),
         query_logger: engine.query_logger(),
         diagnostic: None,
+        started_at: std::time::Instant::now(),
     };
 
     // Start servers
@@ -156,33 +157,49 @@ async fn main() -> Result<()> {
 
     // Start config watcher
     let config_watcher = ConfigWatcher::new(&args.config).with_debounce(500);
-    let _engine_clone = engine.clone();
+    let mut reload_rx = config_watcher.subscribe();
     tokio::spawn(async move {
         if let Err(e) = config_watcher.watch().await {
             error!("Config watcher error: {}", e);
         }
     });
 
-    // Handle shutdown signals
-    let _shutdown = async {
-        signal::ctrl_c()
-            .await
-            .expect("Failed to install Ctrl+C handler");
-        info!("Shutdown signal received");
-    };
-
-    #[cfg(unix)]
-    let _shutdown = async {
-        let mut terminate = signal::unix::signal(signal::unix::SignalKind::terminate())
-            .expect("Failed to install signal handler");
-        tokio::select! {
-            _ = signal::ctrl_c() => {},
-            _ = terminate.recv() => {},
+    // Handle shutdown signals and apply validated configuration changes.
+    let shutdown = async {
+        #[cfg(unix)]
+        {
+            let mut terminate = signal::unix::signal(signal::unix::SignalKind::terminate())
+                .expect("Failed to install signal handler");
+            tokio::select! {
+                _ = signal::ctrl_c() => {},
+                _ = terminate.recv() => {},
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = signal::ctrl_c().await;
         }
         info!("Shutdown signal received");
     };
+    tokio::pin!(shutdown);
 
-    _shutdown.await;
+    loop {
+        tokio::select! {
+            _ = &mut shutdown => break,
+            result = reload_rx.recv() => {
+                match result {
+                    Ok(new_config) => match engine.reload_config(new_config).await {
+                        Ok(()) => info!("Applied configuration reload"),
+                        Err(e) => error!("Configuration reload failed: {}", e),
+                    },
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        error!("Config watcher lagged; skipped {} events", skipped);
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
+    }
 
     // Graceful shutdown
     info!("Shutting down...");

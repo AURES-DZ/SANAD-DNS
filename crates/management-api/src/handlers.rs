@@ -11,11 +11,11 @@ use uuid::Uuid;
 use crate::models::{ApiResponse, ApiState, HealthResponse, PaginatedResponse, StatsResponse};
 
 /// Health check
-pub async fn health(State(_state): State<ApiState>) -> ResponseJson<ApiResponse<HealthResponse>> {
+pub async fn health(State(state): State<ApiState>) -> ResponseJson<ApiResponse<HealthResponse>> {
     ResponseJson(ApiResponse::ok(HealthResponse {
         status: "healthy".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
-        uptime_seconds: 0, // Would track actual uptime
+        uptime_seconds: state.started_at.elapsed().as_secs(),
     }))
 }
 
@@ -29,7 +29,7 @@ pub async fn get_stats(State(state): State<ApiState>) -> ResponseJson<ApiRespons
         engine: engine_stats,
         cache: cache_stats,
         filter: filter_stats,
-        uptime_seconds: 0,
+        uptime_seconds: state.started_at.elapsed().as_secs(),
     }))
 }
 
@@ -53,14 +53,14 @@ pub async fn get_filter_stats(
 pub async fn get_resolver_stats(
     State(state): State<ApiState>,
 ) -> ResponseJson<ApiResponse<dns_resolver::ResolverStats>> {
-    let _ = state.engine.stats(); // Would get from resolver
+    let stats = state.engine.stats();
     ResponseJson(ApiResponse::ok(dns_resolver::ResolverStats {
-        total_queries: 0,
-        cache_hits: 0,
-        cache_misses: 0,
-        upstream_failures: 0,
-        dnssec_failures: 0,
-        avg_latency_ms: 0.0,
+        total_queries: stats.total_queries,
+        cache_hits: stats.cache_hits,
+        cache_misses: stats.cache_misses,
+        upstream_failures: stats.upstream_failures,
+        dnssec_failures: stats.dnssec_failures,
+        avg_latency_ms: stats.avg_latency_ms,
     }))
 }
 

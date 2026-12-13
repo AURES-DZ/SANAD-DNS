@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::UdpSocket;
+use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 use tokio_util::codec::Decoder;
 use tracing::{error, info, warn};
@@ -13,6 +14,10 @@ use crate::codec::DnsUdpCodec;
 use crate::dns_message::is_valid_query;
 use crate::{build_error_response, DnsProtocol, DnsRequest, DnsServer, RequestHandler};
 use hickory_proto::op::ResponseCode;
+
+/// Hard ceiling on concurrent UDP queries handled by one server. The queue
+/// is bounded so a flood cannot spawn unbounded tasks.
+const MAX_INFLIGHT_UDP: usize = 1024;
 
 /// UDP Server configuration
 #[derive(Debug, Clone)]
@@ -63,6 +68,7 @@ impl DnsServer for UdpServer {
 
         let handler = self.handler.clone();
         let config = self.config.clone();
+        let in_flight = Arc::new(Semaphore::new(MAX_INFLIGHT_UDP));
         let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel();
         self.shutdown_tx = Some(shutdown_tx);
 
@@ -111,9 +117,20 @@ impl DnsServer for UdpServer {
                                 };
 
                                 // Handle request
+                                let permit = match in_flight.clone().try_acquire_owned() {
+                                    Ok(permit) => permit,
+                                    Err(_) => {
+                                        warn!(
+                                            "UDP concurrency limit reached; dropping query from {}",
+                                            client_addr
+                                        );
+                                        continue;
+                                    }
+                                };
                                 let handler = handler.clone();
                                 let socket = socket.clone();
                                 tokio::spawn(async move {
+                                    let _permit = permit;
                                     let response = handler.handle(request).await;
 
                                     // Serialize response

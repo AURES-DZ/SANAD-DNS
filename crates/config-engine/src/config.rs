@@ -70,6 +70,13 @@ pub struct DnsConfig {
     pub allowed_clients: Vec<String>,
     #[serde(default)]
     pub disallowed_clients: Vec<String>,
+    /// Global bound on DNS requests processed concurrently.
+    #[serde(default = "default_max_concurrent_requests")]
+    pub max_concurrent_requests: usize,
+}
+
+fn default_max_concurrent_requests() -> usize {
+    1024
 }
 
 fn default_upstream_selection() -> UpstreamSelection {
@@ -107,6 +114,7 @@ impl Default for DnsConfig {
             rebinding_protection: true,
             allowed_clients: Vec::new(),
             disallowed_clients: Vec::new(),
+            max_concurrent_requests: default_max_concurrent_requests(),
         }
     }
 }

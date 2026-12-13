@@ -3,8 +3,8 @@
 //! Provides clients for querying upstream DNS servers over various protocols:
 //! UDP, TCP, DoT (DNS over TLS), DoH (DNS over HTTPS), DoQ (DNS over QUIC)
 
-use anyhow::{Context, Result};
-use hickory_proto::op::{Message, ResponseCode};
+use anyhow::{bail, Context, Result};
+use hickory_proto::op::{Message, MessageType, ResponseCode};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper_util::{client::legacy::Client, rt::TokioExecutor};
@@ -63,10 +63,35 @@ impl Default for HttpConfig {
     }
 }
 
+/// Reject replies that cannot belong to this query. Without this check a
+/// delayed or forged datagram can be cached as the answer for another name.
+fn validate_response(request: &Message, response: &Message) -> Result<()> {
+    if response.metadata.id != request.metadata.id {
+        bail!("Response ID mismatch");
+    }
+    if response.metadata.message_type != MessageType::Response {
+        bail!("Upstream reply is not a response");
+    }
+
+    match (request.queries.first(), response.queries.first()) {
+        (Some(expected), Some(actual)) => {
+            if expected.name != actual.name
+                || expected.query_type != actual.query_type
+                || expected.query_class != actual.query_class
+            {
+                bail!("Response question mismatch");
+            }
+        }
+        (None, None) => {}
+        _ => bail!("Response question mismatch"),
+    }
+
+    Ok(())
+}
+
 /// Upstream DNS client supporting multiple protocols
 pub struct UpstreamClient {
     config: UpstreamConfig,
-    udp_socket: Option<UdpSocket>,
     tcp_connector: Option<TlsConnector>,
     http_client: Option<Client<hyper_util::client::legacy::connect::HttpConnector, Full<Bytes>>>,
     quinn_endpoint: Option<Endpoint>,
@@ -128,7 +153,6 @@ impl UpstreamClient {
 
         let mut client = Self {
             config: config.clone(),
-            udp_socket: None,
             tcp_connector: None,
             http_client: None,
             quinn_endpoint: None,
@@ -144,9 +168,9 @@ impl UpstreamClient {
 
     async fn init_connections(&mut self) -> Result<()> {
         match self.config.protocol {
-            DnsProtocol::Udp | DnsProtocol::Tcp => {
-                self.init_udp_tcp().await?;
-            }
+            // UDP opens a fresh socket per query, so there is nothing to keep
+            // here. TCP also connects per query.
+            DnsProtocol::Udp | DnsProtocol::Tcp => {}
             DnsProtocol::DoT => {
                 self.init_dot().await?;
             }
@@ -157,20 +181,6 @@ impl UpstreamClient {
                 self.init_doq().await?;
             }
         }
-        Ok(())
-    }
-
-    async fn init_udp_tcp(&mut self) -> Result<()> {
-        // Create UDP socket
-        let socket = UdpSocket::bind("0.0.0.0:0")
-            .await
-            .context("Failed to bind UDP socket")?;
-        socket
-            .connect(self.config.address)
-            .await
-            .context("Failed to connect UDP socket")?;
-        self.udp_socket = Some(socket);
-
         Ok(())
     }
 
@@ -282,28 +292,29 @@ impl UpstreamClient {
 
     /// Query via UDP
     async fn query_udp(&self, request: &Message) -> Result<Message> {
-        let socket = self
-            .udp_socket
-            .as_ref()
-            .context("UDP socket not initialized")?;
+        // One ephemeral socket per in-flight query: a shared socket lets
+        // concurrent queries consume each other's responses.
+        let bind_addr = if self.config.address.is_ipv4() {
+            "0.0.0.0:0"
+        } else {
+            "[::]:0"
+        };
+        let socket = UdpSocket::bind(bind_addr)
+            .await
+            .context("Failed to bind UDP socket")?;
+        socket
+            .connect(self.config.address)
+            .await
+            .context("Failed to connect UDP socket")?;
 
         let data = serialize_message(request)?;
+        tokio::time::timeout(self.config.timeout, socket.send(&data)).await??;
 
-        // Send with timeout
-        let send_fut = socket.send(&data);
-        let _ = tokio::time::timeout(self.config.timeout, send_fut).await??;
-
-        // Receive with timeout
         let mut buf = vec![0u8; 4096];
-        let recv_fut = socket.recv(&mut buf);
-        let len = tokio::time::timeout(self.config.timeout, recv_fut).await??;
+        let len = tokio::time::timeout(self.config.timeout, socket.recv(&mut buf)).await??;
 
-        buf.truncate(len);
-        let response = parse_message(&buf)?;
-
-        if response.metadata.id != request.metadata.id {
-            return Err(anyhow::anyhow!("Response ID mismatch"));
-        }
+        let response = parse_message(&buf[..len])?;
+        validate_response(request, &response)?;
 
         Ok(response)
     }
@@ -342,9 +353,7 @@ impl UpstreamClient {
 
         let response = parse_message(&buf)?;
 
-        if response.metadata.id != request.metadata.id {
-            return Err(anyhow::anyhow!("Response ID mismatch"));
-        }
+        validate_response(request, &response)?;
 
         Ok(response)
     }
@@ -404,9 +413,7 @@ impl UpstreamClient {
 
         let response = parse_message(&buf)?;
 
-        if response.metadata.id != request.metadata.id {
-            return Err(anyhow::anyhow!("Response ID mismatch"));
-        }
+        validate_response(request, &response)?;
 
         Ok(response)
     }
@@ -487,10 +494,7 @@ impl UpstreamClient {
         let body = response.into_body();
         let bytes = body.collect().await?.to_bytes();
         let response_msg = parse_message(&bytes)?;
-
-        if response_msg.metadata.id != request.metadata.id {
-            return Err(anyhow::anyhow!("Response ID mismatch"));
-        }
+        validate_response(request, &response_msg)?;
 
         Ok(response_msg)
     }
@@ -546,9 +550,7 @@ impl UpstreamClient {
 
         let response = parse_message(&buf)?;
 
-        if response.metadata.id != request.metadata.id {
-            return Err(anyhow::anyhow!("Response ID mismatch"));
-        }
+        validate_response(request, &response)?;
 
         Ok(response)
     }
@@ -624,40 +626,57 @@ impl UpstreamPool {
     }
 
     async fn query_parallel(&self, request: &Message) -> Result<Message> {
-        use futures::future::join_all;
+        self.query_first_success(request).await
+    }
 
-        let futures: Vec<_> = self.clients.iter().map(|c| c.query(request)).collect();
+    /// Query every upstream concurrently and return the first *valid
+    /// successful* answer. Individual failures are skipped; an error is
+    /// returned only after every upstream has failed.
+    async fn query_first_success(&self, request: &Message) -> Result<Message> {
+        use futures::stream::{FuturesUnordered, StreamExt};
 
-        let results = join_all(futures).await;
-        results
-            .into_iter()
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("All upstreams failed"))?
+        if self.clients.is_empty() {
+            bail!("no upstream servers configured");
+        }
+
+        let mut pending = FuturesUnordered::new();
+        for client in &self.clients {
+            let request = request;
+            pending.push(async move {
+                let result = client.query(request).await;
+                (client.config().name.clone(), result)
+            });
+        }
+
+        let mut errors = Vec::new();
+        while let Some((name, result)) = pending.next().await {
+            match result {
+                Ok(response) => return Ok(response),
+                Err(error) => errors.push(format!("{name}: {error}")),
+            }
+        }
+
+        bail!("all upstreams failed: {}", errors.join("; "))
     }
 
     async fn query_sequential(&self, request: &Message) -> Result<Message> {
+        let mut errors = Vec::new();
         for client in &self.clients {
             match client.query(request).await {
                 Ok(response) => return Ok(response),
                 Err(e) => {
                     debug!("Upstream {} failed: {}", client.config().name, e);
-                    continue;
+                    errors.push(format!("{}: {}", client.config().name, e));
                 }
             }
         }
-        Err(anyhow::anyhow!("All upstreams failed"))
+        bail!("all upstreams failed: {}", errors.join("; "))
     }
 
     async fn query_fastest(&self, request: &Message) -> Result<Message> {
-        use futures::future::join_all;
-
-        let futures: Vec<_> = self.clients.iter().map(|c| c.query(request)).collect();
-
-        let results = join_all(futures).await;
-        if let Some(result) = results.into_iter().flatten().next() {
-            return Ok(result);
-        }
-        Err(anyhow::anyhow!("All upstreams failed"))
+        // For now "fastest" is the first valid success, not a latency-weighted
+        // selection. This matches what the implementation can actually prove.
+        self.query_first_success(request).await
     }
 
     async fn query_random(&self, request: &Message) -> Result<Message> {
@@ -667,16 +686,17 @@ impl UpstreamPool {
         let mut indices: Vec<usize> = (0..self.clients.len()).collect();
         indices.shuffle(&mut thread_rng());
 
+        let mut errors = Vec::new();
         for idx in indices {
             match self.clients[idx].query(request).await {
                 Ok(response) => return Ok(response),
                 Err(e) => {
                     debug!("Upstream {} failed: {}", self.clients[idx].config().name, e);
-                    continue;
+                    errors.push(format!("{}: {}", self.clients[idx].config().name, e));
                 }
             }
         }
-        Err(anyhow::anyhow!("All upstreams failed"))
+        bail!("all upstreams failed: {}", errors.join("; "))
     }
 
     pub fn stats(&self) -> Vec<UpstreamStatsSnapshot> {
@@ -713,5 +733,179 @@ mod tests {
     fn test_upstream_selection_strategy() {
         assert_eq!(UpstreamSelectionStrategy::Parallel as u8, 0);
         assert_eq!(UpstreamSelectionStrategy::Fastest as u8, 2);
+    }
+}
+
+#[cfg(test)]
+mod failover_tests {
+    use super::*;
+    use hickory_proto::op::{MessageType, OpCode, Query};
+    use hickory_proto::rr::RecordType;
+
+    fn udp_config(name: &str, address: SocketAddr) -> UpstreamConfig {
+        UpstreamConfig {
+            name: name.to_string(),
+            protocol: DnsProtocol::Udp,
+            address,
+            hostname: None,
+            tls_config: None,
+            http_config: None,
+            bootstrap: Vec::new(),
+            timeout: Duration::from_millis(300),
+            max_concurrent: 4,
+            enable_dnssec: false,
+            validate_hostname: false,
+        }
+    }
+
+    fn request() -> Message {
+        let mut message = Message::new(0x1234, MessageType::Query, OpCode::Query);
+        message.metadata.id = 0x1234;
+        message.add_query(Query::query(
+            "example.com".parse().expect("name"),
+            RecordType::A,
+        ));
+        message
+    }
+
+    fn answer(request: &Message) -> Message {
+        let mut response = Message::new(request.metadata.id, MessageType::Response, OpCode::Query);
+        response.metadata.message_type = MessageType::Response;
+        response.metadata.response_code = ResponseCode::NoError;
+        for query in request.queries.iter() {
+            response.add_query(query.clone());
+        }
+        response
+    }
+
+    async fn spawn_fake<F>(build: F) -> SocketAddr
+    where
+        F: Fn(&Message) -> Message + Send + 'static,
+    {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.expect("bind fake");
+        let address = socket.local_addr().expect("fake address");
+        tokio::spawn(async move {
+            let mut buf = [0u8; 4096];
+            loop {
+                let (len, peer) = match socket.recv_from(&mut buf).await {
+                    Ok(value) => value,
+                    Err(_) => break,
+                };
+                let request = match parse_message(&buf[..len]) {
+                    Ok(message) => message,
+                    Err(_) => continue,
+                };
+                let response = build(&request);
+                let data = serialize_message(&response).expect("serialize");
+                let _ = socket.send_to(&data, peer).await;
+            }
+        });
+        address
+    }
+
+    async fn closed_udp_address() -> SocketAddr {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.expect("bind");
+        let address = socket.local_addr().expect("address");
+        drop(socket);
+        address
+    }
+
+    #[tokio::test]
+    async fn parallel_succeeds_when_first_upstream_is_down() {
+        let down = closed_udp_address().await;
+        let up = spawn_fake(answer).await;
+        let pool = UpstreamPool::new(
+            vec![
+                UpstreamClient::new(udp_config("down", down))
+                    .await
+                    .expect("client"),
+                UpstreamClient::new(udp_config("up", up))
+                    .await
+                    .expect("client"),
+            ],
+            UpstreamSelectionStrategy::Parallel,
+        );
+
+        let response = pool.query(&request()).await.expect("failover");
+        assert_eq!(response.metadata.response_code, ResponseCode::NoError);
+        assert_eq!(response.queries[0].name.to_string(), "example.com.");
+    }
+
+    #[tokio::test]
+    async fn parallel_returns_a_valid_success() {
+        let first = spawn_fake(answer).await;
+        let second = spawn_fake(answer).await;
+        let pool = UpstreamPool::new(
+            vec![
+                UpstreamClient::new(udp_config("first", first))
+                    .await
+                    .expect("client"),
+                UpstreamClient::new(udp_config("second", second))
+                    .await
+                    .expect("client"),
+            ],
+            UpstreamSelectionStrategy::Parallel,
+        );
+
+        assert!(pool.query(&request()).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn mismatched_response_id_is_ignored() {
+        let address = spawn_fake(|request| {
+            let mut response = answer(request);
+            response.metadata.id = request.metadata.id.wrapping_add(1);
+            response
+        })
+        .await;
+
+        let client = UpstreamClient::new(udp_config("bad-id", address))
+            .await
+            .expect("client");
+        assert!(client.query(&request()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn mismatched_question_is_ignored() {
+        let address = spawn_fake(|request| {
+            let mut response = Message::new(
+                request.metadata.id,
+                MessageType::Response,
+                OpCode::Query,
+            );
+            response.metadata.message_type = MessageType::Response;
+            response.metadata.response_code = ResponseCode::NoError;
+            response.add_query(Query::query(
+                "other.example".parse().expect("name"),
+                RecordType::A,
+            ));
+            response
+        })
+        .await;
+
+        let client = UpstreamClient::new(udp_config("bad-question", address))
+            .await
+            .expect("client");
+        assert!(client.query(&request()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn all_upstreams_down_returns_error() {
+        let first = closed_udp_address().await;
+        let second = closed_udp_address().await;
+        let pool = UpstreamPool::new(
+            vec![
+                UpstreamClient::new(udp_config("first", first))
+                    .await
+                    .expect("client"),
+                UpstreamClient::new(udp_config("second", second))
+                    .await
+                    .expect("client"),
+            ],
+            UpstreamSelectionStrategy::Parallel,
+        );
+
+        let error = pool.query(&request()).await.expect_err("must fail");
+        assert!(error.to_string().contains("all upstreams failed"));
     }
 }

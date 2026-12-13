@@ -63,6 +63,9 @@ impl DnsServer for TcpServer {
 
         let handler = self.handler.clone();
         let config = self.config.clone();
+        let connection_limit = Arc::new(tokio::sync::Semaphore::new(
+            self.config.max_connections.max(1),
+        ));
         let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel();
         self.shutdown_tx = Some(shutdown_tx);
 
@@ -76,13 +79,23 @@ impl DnsServer for TcpServer {
                     result = listener.accept() => {
                         match result {
                             Ok((stream, client_addr)) => {
-                                // Check connection limit
-                                // In production, use a semaphore
+                                let permit = match connection_limit.clone().try_acquire_owned() {
+                                    Ok(permit) => permit,
+                                    Err(_) => {
+                                        warn!(
+                                            "TCP connection limit ({}) reached; dropping {}",
+                                            config.max_connections, client_addr
+                                        );
+                                        drop(stream);
+                                        continue;
+                                    }
+                                };
 
                                 let handler = handler.clone();
                                 let config = config.clone();
 
                                 tokio::spawn(async move {
+                                    let _permit = permit;
                                     if let Err(e) = handle_connection(stream, client_addr, handler, config).await {
                                         warn!("TCP connection error from {}: {}", client_addr, e);
                                     }
