@@ -134,17 +134,24 @@ async fn main() -> Result<()> {
 
     // Start management API
     if config.http.enabled {
-        let mgmt_config = config.http.clone();
-        let api_state_clone = api_state.clone();
-        tokio::spawn(async move {
-            if let Err(e) = start_mgmt_api(mgmt_config, api_state_clone).await {
-                error!("Management API error: {}", e);
-            }
-        });
-        info!(
-            "Management API started on {}:{}",
-            config.http.listen_address, config.http.port
-        );
+        if management_api::auth::resolve_token(&config.http).is_none() {
+            error!(
+                "Management API is enabled but has no token; set SANAD_API_TOKEN or \
+                 http.authToken. Refusing to start it."
+            );
+        } else {
+            let mgmt_config = config.http.clone();
+            let api_state_clone = api_state.clone();
+            tokio::spawn(async move {
+                if let Err(e) = start_mgmt_api(mgmt_config, api_state_clone).await {
+                    error!("Management API error: {}", e);
+                }
+            });
+            info!(
+                "Management API starting on {}:{}",
+                config.http.listen_address, config.http.port
+            );
+        }
     }
 
     // Start config watcher

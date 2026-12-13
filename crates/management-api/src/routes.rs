@@ -1,16 +1,20 @@
 //! API Routes
 
 use axum::{
+    middleware,
     routing::{delete, get, post, put},
     Router,
 };
 
+use crate::auth::{require_bearer, AuthConfig};
 use crate::handlers;
 
-pub fn create_routes(state: crate::models::ApiState) -> Router {
-    Router::new()
-        // Health
-        .route("/health", get(handlers::health))
+pub fn create_routes(state: crate::models::ApiState, auth: AuthConfig) -> Router {
+    // Health is the only public route. Everything else, including reads,
+    // requires a valid bearer token.
+    let public = Router::new().route("/health", get(handlers::health));
+
+    let protected = Router::new()
         // Stats
         .route("/stats", get(handlers::get_stats))
         .route("/stats/cache", get(handlers::get_cache_stats))
@@ -106,5 +110,7 @@ pub fn create_routes(state: crate::models::ApiState) -> Router {
             "/diagnostics/investigation/:finding_id",
             get(handlers::get_diagnostics_investigation),
         )
-        .with_state(state)
+        .route_layer(middleware::from_fn_with_state(auth, require_bearer));
+
+    public.merge(protected).with_state(state)
 }
