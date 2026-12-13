@@ -66,6 +66,10 @@ impl DohServer {
 
 #[async_trait::async_trait]
 impl DnsServer for DohServer {
+    async fn bind(&mut self) -> Result<()> {
+        DohServer::bind(self).await
+    }
+
     async fn start(&mut self) -> Result<()> {
         let listener = self.listener.take().context("Server not bound")?;
 

@@ -145,6 +145,7 @@ impl ConfigLoader {
             rebinding_protection: dns.rebind_protection.unwrap_or(true),
             allowed_clients: dns.allowed_clients.unwrap_or_default(),
             disallowed_clients: dns.disallowed_clients.unwrap_or_default(),
+            max_concurrent_requests: crate::config::default_max_concurrent_requests(),
         }
     }
 

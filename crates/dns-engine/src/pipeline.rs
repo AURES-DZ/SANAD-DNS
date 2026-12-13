@@ -188,7 +188,7 @@ impl Pipeline {
         policy: &ClientPolicy,
     ) -> Result<Option<Message>> {
         for question in request.queries.iter() {
-            let domain = question.name.to_string();
+            let domain = question.name.to_string().trim_end_matches('.').to_string();
 
             // Explicit allow rules in the client policy take precedence over
             // blocklists, matching the documented exception behavior.
@@ -204,14 +204,14 @@ impl Pipeline {
             }
 
             match self.filter_engine.evaluate(&domain) {
-                FilterDecision::Blocked => {
+                FilterDecision::Blocked | FilterDecision::Redirected(_) => {
+                    // DNS-level redirect targets are not implemented in this
+                    // release. Fail closed by blocking instead of allowing.
                     return Ok(Some(
                         self.build_blocked_response(request, ResponseCode::NXDomain),
                     ));
                 }
-                FilterDecision::Allowed | FilterDecision::Redirected(_) => {
-                    continue;
-                }
+                FilterDecision::Allowed => continue,
             }
         }
 
@@ -302,7 +302,11 @@ impl Pipeline {
             if answer.record_type() == RecordType::CNAME {
                 if let hickory_proto::rr::RData::CNAME(cname) = &answer.data {
                     let target = cname.to_string();
-                    if self.filter_engine.evaluate(&target) == FilterDecision::Blocked {
+                    if self
+                        .filter_engine
+                        .evaluate(target.trim_end_matches('.'))
+                        == FilterDecision::Blocked
+                    {
                         return Ok(Some(self.build_blocked_response_from_response(
                             response,
                             ResponseCode::NXDomain,

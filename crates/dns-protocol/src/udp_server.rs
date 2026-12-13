@@ -63,6 +63,10 @@ impl UdpServer {
 
 #[async_trait::async_trait]
 impl DnsServer for UdpServer {
+    async fn bind(&mut self) -> Result<()> {
+        UdpServer::bind(self).await
+    }
+
     async fn start(&mut self) -> Result<()> {
         let socket = self.socket.as_ref().context("Server not bound")?.clone();
 

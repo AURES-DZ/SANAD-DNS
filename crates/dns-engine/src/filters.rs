@@ -5,7 +5,7 @@
 
 use anyhow::{bail, Context, Result};
 use config_engine::{
-    FilterAction, FilterListFormat, FilterRuleConfig, FilterRuleType, SanadConfig,
+    FilterAction, FilterListConfig, FilterListFormat, FilterRuleConfig, FilterRuleType, SanadConfig,
 };
 use filter_index::FilterIndex;
 use filter_parser::normalize_domain;
@@ -29,20 +29,19 @@ pub async fn load_filter_lines(config: &SanadConfig) -> Result<Vec<String>> {
     let mut lines = Vec::new();
 
     for list in config.filtering.filter_lists.iter().filter(|l| l.enabled) {
-        let text = if let Some(path) = &list.path {
-            let bytes = tokio::fs::read(path)
-                .await
-                .with_context(|| format!("failed to read filter list '{}' at {}", list.name, path))?;
-            check_size(bytes.len(), &list.name)?;
-            String::from_utf8(bytes)
-                .with_context(|| format!("filter list '{}' is not valid UTF-8", list.name))?
-        } else if let Some(url) = &list.url {
-            download_list(url).await?
-        } else {
-            continue;
-        };
-
+        let text = read_source(list).await?;
         lines.extend(convert_list(&list.format, &text, &list.name)?);
+    }
+
+    for list in config.filtering.allow_lists.iter().filter(|l| l.enabled) {
+        let text = read_source(list).await?;
+        for line in convert_list(&list.format, &text, &list.name)? {
+            if line.starts_with("@@") {
+                lines.push(line);
+            } else {
+                lines.push(format!("@@{line}"));
+            }
+        }
     }
 
     for rule in &config.filtering.custom_rules {
@@ -58,6 +57,21 @@ pub async fn load_filter_lines(config: &SanadConfig) -> Result<Vec<String>> {
     }
 
     Ok(lines)
+}
+
+async fn read_source(list: &FilterListConfig) -> Result<String> {
+    if let Some(path) = &list.path {
+        let bytes = tokio::fs::read(path)
+            .await
+            .with_context(|| format!("failed to read filter list '{}' at {path}", list.name))?;
+        check_size(bytes.len(), &list.name)?;
+        String::from_utf8(bytes)
+            .with_context(|| format!("filter list '{}' is not valid UTF-8", list.name))
+    } else if let Some(url) = &list.url {
+        download_list(url).await
+    } else {
+        bail!("filter list '{}' has neither a path nor a url", list.name);
+    }
 }
 
 fn check_size(len: usize, name: &str) -> Result<()> {

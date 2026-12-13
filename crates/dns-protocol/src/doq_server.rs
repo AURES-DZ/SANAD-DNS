@@ -72,6 +72,10 @@ impl DoqServer {
 
 #[async_trait::async_trait]
 impl DnsServer for DoqServer {
+    async fn bind(&mut self) -> Result<()> {
+        DoqServer::bind(self).await
+    }
+
     async fn start(&mut self) -> Result<()> {
         let endpoint = self.endpoint.take().context("Server not bound")?;
 

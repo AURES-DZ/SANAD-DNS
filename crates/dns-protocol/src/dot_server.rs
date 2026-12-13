@@ -61,6 +61,10 @@ impl DotServer {
 
 #[async_trait::async_trait]
 impl DnsServer for DotServer {
+    async fn bind(&mut self) -> Result<()> {
+        DotServer::bind(self).await
+    }
+
     async fn start(&mut self) -> Result<()> {
         let listener = self.listener.take().context("Server not bound")?;
 

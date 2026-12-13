@@ -17,7 +17,7 @@ dns-resolver = { path = "../dns-resolver" }
 dns-protocol = { path = "../dns-protocol" }
 filter-index = { path = "../filter-index" }
 filter-parser = { path = "../filter-parser" }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+reqwest = { version = "0.11", default-features = false, features = ["rustls-tls"] }
 config-engine = { path = "../config-engine" }
 policy-engine = { path = "../policy-engine" }
 query-logger = { path = "../query-logger" }

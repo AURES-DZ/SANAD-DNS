@@ -471,36 +471,46 @@ mod tests {
 
     #[test]
     fn rejects_enabled_doh_listener() {
-        let mut dns = DnsConfig::default();
-        dns.enable_doh = true;
+        let dns = DnsConfig {
+            enable_doh: true,
+            ..DnsConfig::default()
+        };
         assert!(validator().validate_dns(&dns).is_err());
     }
 
     #[test]
     fn rejects_enabled_dot_listener() {
-        let mut dns = DnsConfig::default();
-        dns.enable_dot = true;
+        let dns = DnsConfig {
+            enable_dot: true,
+            ..DnsConfig::default()
+        };
         assert!(validator().validate_dns(&dns).is_err());
     }
 
     #[test]
     fn rejects_enabled_doq_listener() {
-        let mut dns = DnsConfig::default();
-        dns.enable_doq = true;
+        let dns = DnsConfig {
+            enable_doq: true,
+            ..DnsConfig::default()
+        };
         assert!(validator().validate_dns(&dns).is_err());
     }
 
     #[test]
     fn rejects_enabled_dnscrypt_listener() {
-        let mut dns = DnsConfig::default();
-        dns.enable_dnscrypt = true;
+        let dns = DnsConfig {
+            enable_dnscrypt: true,
+            ..DnsConfig::default()
+        };
         assert!(validator().validate_dns(&dns).is_err());
     }
 
     #[test]
     fn rejects_enabled_dnssec() {
-        let mut dns = DnsConfig::default();
-        dns.enable_dnssec = true;
+        let dns = DnsConfig {
+            enable_dnssec: true,
+            ..DnsConfig::default()
+        };
         assert!(validator().validate_dns(&dns).is_err());
     }
 

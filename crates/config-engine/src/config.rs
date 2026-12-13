@@ -75,7 +75,7 @@ pub struct DnsConfig {
     pub max_concurrent_requests: usize,
 }
 
-fn default_max_concurrent_requests() -> usize {
+pub(crate) fn default_max_concurrent_requests() -> usize {
     1024
 }
 

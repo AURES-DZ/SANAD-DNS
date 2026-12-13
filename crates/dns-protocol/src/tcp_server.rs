@@ -58,6 +58,10 @@ impl TcpServer {
 
 #[async_trait::async_trait]
 impl DnsServer for TcpServer {
+    async fn bind(&mut self) -> Result<()> {
+        TcpServer::bind(self).await
+    }
+
     async fn start(&mut self) -> Result<()> {
         let listener = self.listener.take().context("Server not bound")?;
 

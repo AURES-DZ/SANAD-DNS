@@ -183,15 +183,25 @@ async fn main() -> Result<()> {
     };
     tokio::pin!(shutdown);
 
+    // The watcher sends the already-loaded configuration once on startup.
+    // The engine was built from that same config, so skip the duplicate work.
+    let mut first_reload = true;
+
     loop {
         tokio::select! {
             _ = &mut shutdown => break,
             result = reload_rx.recv() => {
                 match result {
-                    Ok(new_config) => match engine.reload_config(new_config).await {
-                        Ok(()) => info!("Applied configuration reload"),
-                        Err(e) => error!("Configuration reload failed: {}", e),
-                    },
+                    Ok(new_config) => {
+                        if first_reload {
+                            first_reload = false;
+                            continue;
+                        }
+                        match engine.reload_config(new_config).await {
+                            Ok(()) => info!("Applied configuration reload"),
+                            Err(e) => error!("Configuration reload failed: {}", e),
+                        }
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                         error!("Config watcher lagged; skipped {} events", skipped);
                     }

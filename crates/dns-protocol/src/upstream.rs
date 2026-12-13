@@ -75,7 +75,14 @@ fn validate_response(request: &Message, response: &Message) -> Result<()> {
 
     match (request.queries.first(), response.queries.first()) {
         (Some(expected), Some(actual)) => {
-            if expected.name != actual.name
+            // DNS names are case-insensitive. Compare presentation form with
+            // the trailing root dot removed so relative names built in-process
+            // match the absolute names that come back off the wire.
+            let expected_name = expected.name.to_string();
+            let actual_name = actual.name.to_string();
+            if !expected_name
+                .trim_end_matches('.')
+                .eq_ignore_ascii_case(actual_name.trim_end_matches('.'))
                 || expected.query_type != actual.query_type
                 || expected.query_class != actual.query_class
             {
@@ -641,7 +648,6 @@ impl UpstreamPool {
 
         let mut pending = FuturesUnordered::new();
         for client in &self.clients {
-            let request = request;
             pending.push(async move {
                 let result = client.query(request).await;
                 (client.config().name.clone(), result)
@@ -847,7 +853,7 @@ mod failover_tests {
             UpstreamSelectionStrategy::Parallel,
         );
 
-        assert!(pool.query(&request()).await.is_ok());
+        pool.query(&request()).await.expect("parallel query");
     }
 
     #[tokio::test]
