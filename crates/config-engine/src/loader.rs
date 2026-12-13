@@ -510,10 +510,7 @@ struct AdGuardDhcpConfig {
 /// Other keys are preserved, including values that are intentionally skipped
 /// during normal serialization (for example `http.authToken`). Comments and
 /// formatting are not preserved.
-pub fn persist_custom_rules(
-    path: impl AsRef<Path>,
-    rules: &[FilterRuleConfig],
-) -> Result<()> {
+pub fn persist_custom_rules(path: impl AsRef<Path>, rules: &[FilterRuleConfig]) -> Result<()> {
     let path = path.as_ref();
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("Failed to read config file: {}", path.display()))?;
@@ -551,8 +548,7 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
         .to_string_lossy();
     let tmp = parent.join(format!(".{file_name}.tmp"));
     std::fs::write(&tmp, bytes).with_context(|| format!("Failed to write {}", tmp.display()))?;
-    std::fs::rename(&tmp, path)
-        .with_context(|| format!("Failed to replace {}", path.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("Failed to replace {}", path.display()))?;
     Ok(())
 }
 

@@ -96,18 +96,16 @@ impl ConfigValidator {
                 .into());
             }
             if ratelimit.burst == 0 {
-                return Err(ConfigError::InvalidValue(
-                    "dns.ratelimit.burst cannot be 0".into(),
-                )
-                .into());
+                return Err(
+                    ConfigError::InvalidValue("dns.ratelimit.burst cannot be 0".into()).into(),
+                );
             }
         }
 
         if dns.max_concurrent_requests == 0 {
-            return Err(ConfigError::InvalidValue(
-                "dns.maxConcurrentRequests cannot be 0".into(),
-            )
-            .into());
+            return Err(
+                ConfigError::InvalidValue("dns.maxConcurrentRequests cannot be 0".into()).into(),
+            );
         }
 
         Ok(())

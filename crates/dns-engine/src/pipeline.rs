@@ -66,9 +66,7 @@ impl Pipeline {
 
         // Step 2: Check cache using a policy-aware key.
         if policy.enable_cache {
-            if let Some(cached_response) =
-                self.check_cache(&request, &context, &policy).await?
-            {
+            if let Some(cached_response) = self.check_cache(&request, &context, &policy).await? {
                 // Cached answers still pass response policy checks (CNAMEs).
                 if policy.filtering {
                     if let Some(blocked) = self
@@ -302,9 +300,7 @@ impl Pipeline {
             if answer.record_type() == RecordType::CNAME {
                 if let hickory_proto::rr::RData::CNAME(cname) = &answer.data {
                     let target = cname.to_string();
-                    if self
-                        .filter_engine
-                        .evaluate(target.trim_end_matches('.'))
+                    if self.filter_engine.evaluate(target.trim_end_matches('.'))
                         == FilterDecision::Blocked
                     {
                         return Ok(Some(self.build_blocked_response_from_response(
@@ -532,8 +528,8 @@ mod tests {
     #[test]
     fn cache_key_requires_a_question() {
         let message = Message::new(1, MessageType::Query, OpCode::Query);
-        assert!(build_cache_key(&message, &QueryContext::default(), &ClientPolicy::default())
-            .is_none());
+        assert!(
+            build_cache_key(&message, &QueryContext::default(), &ClientPolicy::default()).is_none()
+        );
     }
 }
-

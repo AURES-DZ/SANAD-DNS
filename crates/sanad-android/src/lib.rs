@@ -113,13 +113,25 @@ fn register_engine(engine: Arc<SanadDnsEngine>, config_path: PathBuf) -> jlong {
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
     match registry().lock() {
         Ok(mut engines) => {
-            engines.insert(handle, EngineEntry { engine, config_path });
+            engines.insert(
+                handle,
+                EngineEntry {
+                    engine,
+                    config_path,
+                },
+            );
             handle
         }
         Err(poisoned) => {
             error!("Engine registry lock poisoned; recovering");
             let mut engines = poisoned.into_inner();
-            engines.insert(handle, EngineEntry { engine, config_path });
+            engines.insert(
+                handle,
+                EngineEntry {
+                    engine,
+                    config_path,
+                },
+            );
             handle
         }
     }
@@ -278,15 +290,9 @@ pub extern "system" fn Java_com_sanad_dns_SanadCore_processQuery<'local>(
     let client_addr = format!("{}:0", client_ip.trim())
         .parse()
         .unwrap_or_else(|_| "0.0.0.0:0".parse().expect("static address"));
-    let context =
-        QueryContext::new(client_addr, protocol, query_message.clone());
+    let context = QueryContext::new(client_addr, protocol, query_message.clone());
 
-    let response = runtime.block_on(async {
-        entry
-            .engine
-            .process(query_message, context)
-            .await
-    });
+    let response = runtime.block_on(async { entry.engine.process(query_message, context).await });
 
     match response {
         Ok(message) => match message.to_vec() {
@@ -314,10 +320,12 @@ pub extern "system" fn Java_com_sanad_dns_SanadCore_getStats<'local>(
     handle: jlong,
 ) -> jstring {
     let Some(entry) = engine_entry(handle) else {
-        return new_jstring(&mut env, json_error(format!("unknown engine handle {handle}")));
+        return new_jstring(
+            &mut env,
+            json_error(format!("unknown engine handle {handle}")),
+        );
     };
-    let json = serde_json::to_string(&entry.engine.stats())
-        .unwrap_or_else(json_error);
+    let json = serde_json::to_string(&entry.engine.stats()).unwrap_or_else(json_error);
     new_jstring(&mut env, json)
 }
 
@@ -328,10 +336,12 @@ pub extern "system" fn Java_com_sanad_dns_SanadCore_getCacheStats<'local>(
     handle: jlong,
 ) -> jstring {
     let Some(entry) = engine_entry(handle) else {
-        return new_jstring(&mut env, json_error(format!("unknown engine handle {handle}")));
+        return new_jstring(
+            &mut env,
+            json_error(format!("unknown engine handle {handle}")),
+        );
     };
-    let json = serde_json::to_string(&entry.engine.cache().stats())
-        .unwrap_or_else(json_error);
+    let json = serde_json::to_string(&entry.engine.cache().stats()).unwrap_or_else(json_error);
     new_jstring(&mut env, json)
 }
 
@@ -342,10 +352,13 @@ pub extern "system" fn Java_com_sanad_dns_SanadCore_getFilterStats<'local>(
     handle: jlong,
 ) -> jstring {
     let Some(entry) = engine_entry(handle) else {
-        return new_jstring(&mut env, json_error(format!("unknown engine handle {handle}")));
+        return new_jstring(
+            &mut env,
+            json_error(format!("unknown engine handle {handle}")),
+        );
     };
-    let json = serde_json::to_string(&entry.engine.filter_engine().stats())
-        .unwrap_or_else(json_error);
+    let json =
+        serde_json::to_string(&entry.engine.filter_engine().stats()).unwrap_or_else(json_error);
     new_jstring(&mut env, json)
 }
 
@@ -507,7 +520,10 @@ pub extern "system" fn Java_com_sanad_dns_SanadCore_getQueryLogStats<'local>(
     handle: jlong,
 ) -> jstring {
     let Some(entry) = engine_entry(handle) else {
-        return new_jstring(&mut env, json_error(format!("unknown engine handle {handle}")));
+        return new_jstring(
+            &mut env,
+            json_error(format!("unknown engine handle {handle}")),
+        );
     };
     let Some(runtime) = runtime() else {
         return new_jstring(&mut env, json_error("runtime is not initialized"));
@@ -606,10 +622,9 @@ pub extern "system" fn Java_com_sanad_dns_SanadCore_addCustomRule<'local>(
     }
 
     let index = entry.engine.custom_rules().len().saturating_sub(1);
-    if let Err(error) = config_engine::persist_custom_rules(
-        &entry.config_path,
-        &entry.engine.custom_rules(),
-    ) {
+    if let Err(error) =
+        config_engine::persist_custom_rules(&entry.config_path, &entry.engine.custom_rules())
+    {
         error!("Failed to persist custom rule: {error}");
         let _ = entry.engine.remove_custom_rule(index);
         return false;
@@ -640,10 +655,9 @@ pub extern "system" fn Java_com_sanad_dns_SanadCore_removeCustomRule<'local>(
         }
     };
 
-    if let Err(error) = config_engine::persist_custom_rules(
-        &entry.config_path,
-        &entry.engine.custom_rules(),
-    ) {
+    if let Err(error) =
+        config_engine::persist_custom_rules(&entry.config_path, &entry.engine.custom_rules())
+    {
         error!("Failed to persist rule removal: {error}");
         // Put the live rule back so memory and disk stay consistent.
         let _ = entry.engine.add_custom_rule(removed);
@@ -661,8 +675,7 @@ pub extern "system" fn Java_com_sanad_dns_SanadCore_getCustomRules<'local>(
     let Some(entry) = engine_entry(handle) else {
         return new_jstring(&mut env, "[]".to_string());
     };
-    let json = serde_json::to_string(&entry.engine.custom_rules())
-        .unwrap_or_else(json_error);
+    let json = serde_json::to_string(&entry.engine.custom_rules()).unwrap_or_else(json_error);
     new_jstring(&mut env, json)
 }
 
@@ -705,8 +718,7 @@ pub extern "system" fn Java_com_sanad_dns_SanadCore_getFilterLists<'local>(
     let Some(entry) = engine_entry(handle) else {
         return new_jstring(&mut env, "[]".to_string());
     };
-    let json = serde_json::to_string(&entry.engine.filter_lists())
-        .unwrap_or_else(json_error);
+    let json = serde_json::to_string(&entry.engine.filter_lists()).unwrap_or_else(json_error);
     new_jstring(&mut env, json)
 }
 
@@ -741,7 +753,8 @@ pub extern "system" fn Java_com_sanad_dns_SanadCore_getDiagnosticsStatus<'local>
         return new_jstring(&mut env, "{}".to_string());
     };
 
-    let result: ToolResult<SystemStatus> = runtime.block_on(async { diagnostic.get_status().await });
+    let result: ToolResult<SystemStatus> =
+        runtime.block_on(async { diagnostic.get_status().await });
 
     match result.data {
         Some(data) => {
@@ -803,8 +816,7 @@ pub extern "system" fn Java_com_sanad_dns_SanadCore_listDiagnosticsFindings<'loc
         cursor: None,
     };
 
-    let result: ToolResult<Vec<diagnostic_engine::Finding>> =
-        diagnostic.list_findings(filter);
+    let result: ToolResult<Vec<diagnostic_engine::Finding>> = diagnostic.list_findings(filter);
 
     match result.data {
         Some(data) => {
@@ -828,8 +840,7 @@ pub extern "system" fn Java_com_sanad_dns_SanadCore_getDiagnosticsHotspots<'loca
         return new_jstring(&mut env, "[]".to_string());
     };
 
-    let result: ToolResult<Vec<diagnostic_engine::Finding>> =
-        diagnostic.get_hotspots(10);
+    let result: ToolResult<Vec<diagnostic_engine::Finding>> = diagnostic.get_hotspots(10);
 
     match result.data {
         Some(data) => {
@@ -910,8 +921,7 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         config.dns.rebinding_protection = false;
-        config.dns.upstream_servers =
-            vec![config_engine::UpstreamConfig::new("127.0.0.1:9")];
+        config.dns.upstream_servers = vec![config_engine::UpstreamConfig::new("127.0.0.1:9")];
 
         let engine = Arc::new(
             SanadDnsEngine::new(config)

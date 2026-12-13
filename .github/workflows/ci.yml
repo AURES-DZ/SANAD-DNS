@@ -7,6 +7,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -201,7 +202,7 @@ jobs:
   android:
     name: Android Build
     needs: [rust]  # ensure Rust builds pass first
-    if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -288,35 +289,35 @@ jobs:
           export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang"
           export CXX_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang++"
           export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
-          cargo build --target aarch64-linux-android --release -p sanad-android
+          cargo build --target aarch64-linux-android -p sanad-android
 
           export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$NDK_BIN/armv7a-linux-androideabi24-clang"
           export CC_armv7_linux_androideabi="$NDK_BIN/armv7a-linux-androideabi24-clang"
           export CXX_armv7_linux_androideabi="$NDK_BIN/armv7a-linux-androideabi24-clang++"
           export AR_armv7_linux_androideabi="$NDK_BIN/llvm-ar"
-          cargo build --target armv7-linux-androideabi --release -p sanad-android
+          cargo build --target armv7-linux-androideabi -p sanad-android
 
           export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$NDK_BIN/x86_64-linux-android24-clang"
           export CC_x86_64_linux_android="$NDK_BIN/x86_64-linux-android24-clang"
           export CXX_x86_64_linux_android="$NDK_BIN/x86_64-linux-android24-clang++"
           export AR_x86_64_linux_android="$NDK_BIN/llvm-ar"
-          cargo build --target x86_64-linux-android --release -p sanad-android
+          cargo build --target x86_64-linux-android -p sanad-android
 
           export CARGO_TARGET_I686_LINUX_ANDROID_LINKER="$NDK_BIN/i686-linux-android24-clang"
           export CC_i686_linux_android="$NDK_BIN/i686-linux-android24-clang"
           export CXX_i686_linux_android="$NDK_BIN/i686-linux-android24-clang++"
           export AR_i686_linux_android="$NDK_BIN/llvm-ar"
-          cargo build --target i686-linux-android --release -p sanad-android
+          cargo build --target i686-linux-android -p sanad-android
 
       # ===== Copy .so files to jniLibs =====
       - name: Copy native libraries to jniLibs
         run: |
           mkdir -p android/app/src/main/jniLibs/{arm64-v8a,armeabi-v7a,x86_64,x86}
 
-          cp target/aarch64-linux-android/release/libsanad_android.so android/app/src/main/jniLibs/arm64-v8a/
-          cp target/armv7-linux-androideabi/release/libsanad_android.so android/app/src/main/jniLibs/armeabi-v7a/
-          cp target/x86_64-linux-android/release/libsanad_android.so android/app/src/main/jniLibs/x86_64/
-          cp target/i686-linux-android/release/libsanad_android.so android/app/src/main/jniLibs/x86/
+          cp target/aarch64-linux-android/debug/libsanad_android.so android/app/src/main/jniLibs/arm64-v8a/
+          cp target/armv7-linux-androideabi/debug/libsanad_android.so android/app/src/main/jniLibs/armeabi-v7a/
+          cp target/x86_64-linux-android/debug/libsanad_android.so android/app/src/main/jniLibs/x86_64/
+          cp target/i686-linux-android/debug/libsanad_android.so android/app/src/main/jniLibs/x86/
 
           # Fail here if any ABI did not produce a native library.
           for abi in arm64-v8a armeabi-v7a x86_64 x86; do
@@ -346,20 +347,17 @@ jobs:
             -keyalg RSA -keysize 2048 -validity 10000 \
             -dname "CN=SANAD-DNS CI, OU=Development, O=SANAD-DNS, C=DZ"
 
+      - name: Run Android unit tests
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest --no-daemon --stacktrace
+
       - name: Build Debug APK
         working-directory: android
         run: |
-          for i in 1 2 3; do
-            echo "Gradle build attempt $i"
-            if gradle assembleDebug --no-daemon --stacktrace; then
-              echo "Gradle build succeeded on attempt $i"
-              exit 0
-            fi
-            echo "Gradle build failed on attempt $i, retrying in 30s..."
-            sleep 30
-          done
-          echo "Gradle build failed after 3 attempts"
-          exit 1
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Verify Debug APK
         run: |

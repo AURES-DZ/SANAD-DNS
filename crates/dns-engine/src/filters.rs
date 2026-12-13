@@ -123,7 +123,11 @@ fn convert_list(format: &FilterListFormat, text: &str, name: &str) -> Result<Vec
 
     for (index, raw) in text.lines().enumerate() {
         if index >= MAX_LIST_LINES {
-            bail!("filter list '{}' exceeds the {} line limit", name, MAX_LIST_LINES);
+            bail!(
+                "filter list '{}' exceeds the {} line limit",
+                name,
+                MAX_LIST_LINES
+            );
         }
 
         let line = raw.trim();
@@ -177,9 +181,8 @@ pub(crate) fn custom_rule_line(rule: &FilterRuleConfig) -> Result<String> {
     let allow = matches!(rule.action, FilterAction::Allow);
     let body = match rule.rule_type {
         FilterRuleType::Domain | FilterRuleType::Hosts => {
-            let domain = normalize_domain(&rule.pattern).with_context(|| {
-                format!("invalid domain in custom rule '{}'", rule.pattern)
-            })?;
+            let domain = normalize_domain(&rule.pattern)
+                .with_context(|| format!("invalid domain in custom rule '{}'", rule.pattern))?;
             format!("||{domain}^")
         }
         FilterRuleType::Regex => {
@@ -191,15 +194,14 @@ pub(crate) fn custom_rule_line(rule: &FilterRuleConfig) -> Result<String> {
         }
         FilterRuleType::Wildcard | FilterRuleType::Url => rule.pattern.clone(),
         FilterRuleType::Cosmetic => {
-            bail!("cosmetic rule '{}' cannot be used for DNS filtering", rule.pattern)
+            bail!(
+                "cosmetic rule '{}' cannot be used for DNS filtering",
+                rule.pattern
+            )
         }
     };
 
-    Ok(if allow {
-        format!("@@{body}")
-    } else {
-        body
-    })
+    Ok(if allow { format!("@@{body}") } else { body })
 }
 
 #[cfg(test)]
@@ -271,12 +273,8 @@ mod tests {
 
     #[test]
     fn regex_lines_keep_their_delimiters() {
-        let lines = convert_list(
-            &FilterListFormat::Regex,
-            "/^ads[0-9]+\\.example$/",
-            "regex",
-        )
-        .expect("convert");
+        let lines = convert_list(&FilterListFormat::Regex, "/^ads[0-9]+\\.example$/", "regex")
+            .expect("convert");
         assert_eq!(lines, vec!["/^ads[0-9]+\\.example$/"]);
     }
 }

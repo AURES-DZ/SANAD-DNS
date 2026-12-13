@@ -47,7 +47,7 @@ class DnsBackgroundService : Service() {
     
     private suspend fun startDnsEngine() {
         val manager = SanadManager.getInstance(this)
-        val configPath = getConfigPath()
+        val configPath = manager.ensureConfigPath()
         val success = manager.start(configPath)
         
         if (success) {
@@ -56,11 +56,6 @@ class DnsBackgroundService : Service() {
             Log.e(TAG, "Failed to start DNS engine in background")
             stopSelf()
         }
-    }
-    
-    private fun getConfigPath(): String {
-        val prefs = getSharedPreferences("sanad_prefs", Context.MODE_PRIVATE)
-        return prefs.getString("config_path", "sanad.yaml") ?: "sanad.yaml"
     }
     
     private fun buildNotification(): Notification {

@@ -139,6 +139,10 @@
     <string name="notification_title">SANAD-DNS Running</string>
     <string name="notification_text">DNS filtering active</string>
     <string name="notification_stop">Stop</string>
+    <string name="vpn_notification_channel">DNS tunnel</string>
+    <string name="vpn_notification_channel_description">Keeps the local DNS tunnel running</string>
+    <string name="vpn_notification_title">SANAD-DNS tunnel active</string>
+    <string name="vpn_notification_text">Local DNS filtering — IPv4/UDP only</string>
     
     <!-- Errors -->
     <string name="error_init_failed">Failed to initialize DNS engine</string>

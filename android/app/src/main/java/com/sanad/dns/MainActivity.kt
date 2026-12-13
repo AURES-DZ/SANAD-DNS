@@ -1,10 +1,12 @@
 package com.sanad.dns
 
 import android.content.Intent
+import android.net.VpnService
 import android.os.Bundle
 import android.util.Log
 import android.view.Menu
 import android.view.MenuItem
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.snackbar.Snackbar
@@ -18,6 +20,22 @@ class MainActivity : AppCompatActivity() {
     private var sanadManager: SanadManager? = null
     private var isRunning = false
     private lateinit var binding: com.sanad.dns.databinding.ActivityMainBinding
+
+    private val vpnPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            SanadVpnService.startVpn(this)
+            Snackbar.make(binding.root, "Starting DNS-only VPN", Snackbar.LENGTH_SHORT).show()
+        } else {
+            Snackbar.make(
+                binding.root,
+                getString(R.string.error_vpn_permission),
+                Snackbar.LENGTH_LONG
+            ).show()
+        }
+        updateEngineUI()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -145,7 +163,12 @@ class MainActivity : AppCompatActivity() {
                 SanadVpnService.stopVpn(this)
                 Snackbar.make(binding.root, "VPN stopped", Snackbar.LENGTH_SHORT).show()
             } else {
-                SanadVpnService.startVpn(this)
+                val consent = VpnService.prepare(this)
+                if (consent != null) {
+                    vpnPermissionLauncher.launch(consent)
+                } else {
+                    SanadVpnService.startVpn(this)
+                }
             }
         } catch (e: Throwable) {
             Log.e(TAG, "toggleVpn failed", e)

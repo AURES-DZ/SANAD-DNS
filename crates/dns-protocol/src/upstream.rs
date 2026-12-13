@@ -874,11 +874,8 @@ mod failover_tests {
     #[tokio::test]
     async fn mismatched_question_is_ignored() {
         let address = spawn_fake(|request| {
-            let mut response = Message::new(
-                request.metadata.id,
-                MessageType::Response,
-                OpCode::Query,
-            );
+            let mut response =
+                Message::new(request.metadata.id, MessageType::Response, OpCode::Query);
             response.metadata.message_type = MessageType::Response;
             response.metadata.response_code = ResponseCode::NoError;
             response.add_query(Query::query(

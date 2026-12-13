@@ -104,10 +104,7 @@ impl SanadDnsEngine {
     }
 
     /// Remove a custom rule by index from the live engine.
-    pub fn remove_custom_rule(
-        &self,
-        index: usize,
-    ) -> Result<config_engine::FilterRuleConfig> {
+    pub fn remove_custom_rule(&self, index: usize) -> Result<config_engine::FilterRuleConfig> {
         self.engine.remove_custom_rule(index)
     }
 

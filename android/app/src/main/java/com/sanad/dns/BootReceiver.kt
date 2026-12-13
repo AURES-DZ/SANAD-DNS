@@ -12,7 +12,9 @@ class BootReceiver : BroadcastReceiver() {
         if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
             
             val prefs = context.getSharedPreferences("sanad_prefs", Context.MODE_PRIVATE)
-            val autoStart = prefs.getBoolean("auto_start", true)
+            // Auto-start is opt-in. The MVP never starts the engine or VPN on boot
+            // unless the user explicitly enabled it.
+            val autoStart = prefs.getBoolean("auto_start", false)
             
             if (autoStart) {
                 Log.i("BootReceiver", "Auto-starting SANAD-DNS")

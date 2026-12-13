@@ -14,6 +14,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -57,7 +58,7 @@ class SanadManager(private val context: Context) : LifecycleObserver {
     /**
      * Initialize and start the DNS engine
      */
-    suspend fun start(configPath: String = "sanad.yaml"): Boolean {
+    suspend fun start(configPath: String? = null): Boolean {
         return withContext(Dispatchers.IO) {
             if (isRunning) {
                 Log.w(TAG, "Engine already running")
@@ -65,7 +66,8 @@ class SanadManager(private val context: Context) : LifecycleObserver {
             }
 
             try {
-                val success = sanadCore.init(context, configPath)
+                val path = configPath ?: ensureConfigPath()
+                val success = sanadCore.init(context, path)
                 if (success) {
                     isRunning = true
                     Log.i(TAG, "SANAD-DNS started successfully")
@@ -79,6 +81,52 @@ class SanadManager(private val context: Context) : LifecycleObserver {
                 false
             }
         }
+    }
+
+    /**
+     * Absolute path to a writable config file, creating a documented default
+     * on first use. The old `sanad.yaml` default resolved to the process
+     * working directory, which is not writable on Android.
+     */
+    fun ensureConfigPath(): String {
+        val stored = prefs.getString("config_path", null)
+        if (!stored.isNullOrBlank() && File(stored).isFile) {
+            return stored
+        }
+
+        val configFile = File(context.filesDir, "sanad.yaml")
+        if (!configFile.isFile) {
+            configFile.writeText(defaultConfig(configFile.parentFile ?: context.filesDir))
+            Log.i(TAG, "Created default config at ${configFile.absolutePath}")
+        }
+        prefs.edit().putString("config_path", configFile.absolutePath).apply()
+        return configFile.absolutePath
+    }
+
+    private fun defaultConfig(directory: File): String {
+        val queryLog = File(directory, "query.log").absolutePath
+        return """
+            dns:
+              listenAddress: 127.0.0.1
+              port: 5353
+              upstreamServers:
+                - address: 1.1.1.1:53
+                  protocol: udp
+                - address: 8.8.8.8:53
+                  protocol: udp
+              upstreamSelection: parallel
+              cacheEnabled: true
+              rebindingProtection: true
+            queryLog:
+              enabled: true
+              path: "$queryLog"
+            filtering:
+              enabled: true
+              filterLists: []
+              customRules: []
+            http:
+              enabled: false
+        """.trimIndent() + "\n"
     }
 
     /**

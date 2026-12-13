@@ -104,10 +104,7 @@ impl DnsEngine {
         })
     }
 
-    fn build_resolver_config(
-        cfg: &SanadConfig,
-        cache: Arc<DnsCache>,
-    ) -> ResolverConfig {
+    fn build_resolver_config(cfg: &SanadConfig, cache: Arc<DnsCache>) -> ResolverConfig {
         let upstreams: Vec<ResolverUpstreamConfig> = cfg
             .dns
             .upstream_servers
@@ -525,10 +522,7 @@ impl DnsEngine {
     }
 
     /// Remove a custom rule by its position in the configured list.
-    pub fn remove_custom_rule(
-        &self,
-        index: usize,
-    ) -> Result<config_engine::FilterRuleConfig> {
+    pub fn remove_custom_rule(&self, index: usize) -> Result<config_engine::FilterRuleConfig> {
         let rule = {
             let config = self.config.read();
             config
@@ -563,7 +557,12 @@ impl DnsEngine {
         {
             anyhow::bail!("filter list '{name}' is not configured");
         }
-        if !config.filtering.filter_lists.iter().any(|list| list.name == name && list.enabled) {
+        if !config
+            .filtering
+            .filter_lists
+            .iter()
+            .any(|list| list.name == name && list.enabled)
+        {
             anyhow::bail!("filter list '{name}' is disabled");
         }
         self.reload_config(config).await
@@ -783,7 +782,10 @@ mod tests {
         config
     }
 
-    fn domain_rule(pattern: &str, action: config_engine::FilterAction) -> config_engine::FilterRuleConfig {
+    fn domain_rule(
+        pattern: &str,
+        action: config_engine::FilterAction,
+    ) -> config_engine::FilterRuleConfig {
         config_engine::FilterRuleConfig {
             rule_type: config_engine::FilterRuleType::Domain,
             pattern: pattern.to_string(),
@@ -811,7 +813,10 @@ mod tests {
         );
 
         engine
-            .add_custom_rule(domain_rule("ads.example", config_engine::FilterAction::Block))
+            .add_custom_rule(domain_rule(
+                "ads.example",
+                config_engine::FilterAction::Block,
+            ))
             .expect("add rule");
 
         assert_eq!(
@@ -839,7 +844,10 @@ mod tests {
     async fn remove_rule_restores_resolution() {
         let engine = DnsEngine::new(test_config()).await.expect("engine");
         engine
-            .add_custom_rule(domain_rule("ads.example", config_engine::FilterAction::Block))
+            .add_custom_rule(domain_rule(
+                "ads.example",
+                config_engine::FilterAction::Block,
+            ))
             .expect("add rule");
         assert_eq!(
             engine.filter_engine().evaluate("ads.example"),
