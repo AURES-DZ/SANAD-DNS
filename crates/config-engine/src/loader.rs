@@ -132,9 +132,10 @@ impl ConfigLoader {
             cache_enabled: true,
             enable_dnssec: dns.enable_dnssec.unwrap_or(false),
             dnssec_validation_mode: DnssecValidationMode::None,
-            enable_doh: true,
-            enable_dot: true,
-            enable_doq: true,
+            // AdGuard's DoH/DoT/DoQ listeners have no equivalent here yet.
+            enable_doh: false,
+            enable_dot: false,
+            enable_doq: false,
             enable_dnscrypt: false,
             ratelimit: dns.ratelimit.map(|r| RateLimitConfig {
                 queries_per_sec: r.interval.unwrap_or(1000) as u32,

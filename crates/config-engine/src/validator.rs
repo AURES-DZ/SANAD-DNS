@@ -43,6 +43,40 @@ impl ConfigValidator {
             return Err(ConfigError::InvalidValue("dns.port cannot be 0".into()).into());
         }
 
+        // Fail loudly for features that are not implemented in this release.
+        // Reporting success for a listener that never starts is worse than
+        // refusing to start at all.
+        if dns.enable_dnssec {
+            return Err(ConfigError::InvalidValue(
+                "dns.enableDnssec is not implemented in this release; set it to false".into(),
+            )
+            .into());
+        }
+        if dns.enable_doh {
+            return Err(ConfigError::InvalidValue(
+                "dns.enableDoh is not implemented in this release; set it to false".into(),
+            )
+            .into());
+        }
+        if dns.enable_dot {
+            return Err(ConfigError::InvalidValue(
+                "dns.enableDot is not implemented in this release; set it to false".into(),
+            )
+            .into());
+        }
+        if dns.enable_doq {
+            return Err(ConfigError::InvalidValue(
+                "dns.enableDoq is not implemented in this release; set it to false".into(),
+            )
+            .into());
+        }
+        if dns.enable_dnscrypt {
+            return Err(ConfigError::InvalidValue(
+                "dns.enableDnscrypt is not implemented in this release; set it to false".into(),
+            )
+            .into());
+        }
+
         // Validate upstream servers
         for upstream in &dns.upstream_servers {
             self.validate_upstream(upstream)?;
@@ -73,25 +107,29 @@ impl ConfigValidator {
             );
         }
 
-        // Validate protocol-specific configs
+        // Only plain UDP/TCP upstreams exist in this release. Encrypted
+        // transports are advertised by the model but not implemented, so
+        // accepting them would silently fall back to something else.
         match upstream.protocol {
-            UpstreamProtocol::Tls | UpstreamProtocol::Https | UpstreamProtocol::Quic
-                if upstream.tls_config.is_none() =>
-            {
-                return Err(ConfigError::MissingField(format!(
-                    "upstream '{}' uses {} but has no tls_config",
-                    upstream.address, upstream.protocol
+            UpstreamProtocol::Udp | UpstreamProtocol::Tcp => {}
+            ref protocol => {
+                return Err(ConfigError::InvalidValue(format!(
+                    "upstream '{}' uses {} which is not implemented in this release; use a plain UDP upstream",
+                    upstream.address, protocol
                 ))
                 .into());
             }
-            UpstreamProtocol::Https if upstream.http_config.is_none() => {
-                return Err(ConfigError::MissingField(format!(
-                    "upstream '{}' uses HTTPS but has no http_config",
-                    upstream.address
+        }
+
+        let address = upstream.address.to_ascii_lowercase();
+        for scheme in ["tls://", "https://", "quic://", "sdns://", "dnscrypt://"] {
+            if address.starts_with(scheme) {
+                return Err(ConfigError::InvalidValue(format!(
+                    "upstream '{}' uses unsupported scheme '{}'; use a plain UDP upstream",
+                    upstream.address, scheme
                 ))
                 .into());
             }
-            _ => {}
         }
 
         Ok(())
@@ -356,6 +394,23 @@ impl ConfigValidator {
             self.validate_tls(tls)?;
         }
 
+        // A wildcard origin is effectively no CORS protection. Require an
+        // explicit allowlist when CORS is turned on.
+        if http.cors_enabled {
+            if http.cors_origins.is_empty() {
+                return Err(ConfigError::InvalidValue(
+                    "http.corsOrigins cannot be empty when CORS is enabled".into(),
+                )
+                .into());
+            }
+            if http.cors_origins.iter().any(|origin| origin == "*") {
+                return Err(ConfigError::InvalidValue(
+                    "http.corsOrigins cannot contain '*' when CORS is enabled".into(),
+                )
+                .into());
+            }
+        }
+
         Ok(())
     }
 }
@@ -369,5 +424,92 @@ impl Default for ConfigValidator {
 impl Clone for ConfigValidator {
     fn clone(&self) -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn validator() -> ConfigValidator {
+        ConfigValidator::new()
+    }
+
+    #[test]
+    fn rejects_enabled_doh_listener() {
+        let mut dns = DnsConfig::default();
+        dns.enable_doh = true;
+        assert!(validator().validate_dns(&dns).is_err());
+    }
+
+    #[test]
+    fn rejects_enabled_dot_listener() {
+        let mut dns = DnsConfig::default();
+        dns.enable_dot = true;
+        assert!(validator().validate_dns(&dns).is_err());
+    }
+
+    #[test]
+    fn rejects_enabled_doq_listener() {
+        let mut dns = DnsConfig::default();
+        dns.enable_doq = true;
+        assert!(validator().validate_dns(&dns).is_err());
+    }
+
+    #[test]
+    fn rejects_enabled_dnscrypt_listener() {
+        let mut dns = DnsConfig::default();
+        dns.enable_dnscrypt = true;
+        assert!(validator().validate_dns(&dns).is_err());
+    }
+
+    #[test]
+    fn rejects_enabled_dnssec() {
+        let mut dns = DnsConfig::default();
+        dns.enable_dnssec = true;
+        assert!(validator().validate_dns(&dns).is_err());
+    }
+
+    #[test]
+    fn rejects_encrypted_upstream_scheme() {
+        let tls = UpstreamConfig::new("tls://1.1.1.1:853");
+        assert!(validator().validate_upstream(&tls).is_err());
+
+        let https = UpstreamConfig::new("https://dns.google/dns-query");
+        assert!(validator().validate_upstream(&https).is_err());
+
+        let mut quic = UpstreamConfig::new("quic://dns.adguard.com");
+        quic.protocol = UpstreamProtocol::Quic;
+        assert!(validator().validate_upstream(&quic).is_err());
+    }
+
+    #[test]
+    fn accepts_udp_upstream_with_port() {
+        assert!(validator()
+            .validate_upstream(&UpstreamConfig::new("8.8.8.8:53"))
+            .is_ok());
+        assert!(validator()
+            .validate_upstream(&UpstreamConfig::new("1.1.1.1"))
+            .is_ok());
+    }
+
+    #[test]
+    fn rejects_wildcard_cors_when_enabled() {
+        let mut http = HttpConfig {
+            enabled: true,
+            auth_token: Some("token".to_string()),
+            ..HttpConfig::default()
+        };
+        http.cors_enabled = true;
+        http.cors_origins = vec!["*".to_string()];
+        assert!(validator().validate_http(&http).is_err());
+
+        http.cors_origins = vec!["https://admin.example".to_string()];
+        assert!(validator().validate_http(&http).is_ok());
+    }
+
+    #[test]
+    fn disabled_api_accepts_defaults() {
+        assert!(validator().validate_http(&HttpConfig::default()).is_ok());
     }
 }
