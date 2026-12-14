@@ -29,7 +29,7 @@ impl ApiServer {
             self.config.port,
         );
 
-        let app = crate::create_router(self.state);
+        let app = crate::create_router(self.state, &self.config);
 
         info!("Management API listening on {}", addr);
 

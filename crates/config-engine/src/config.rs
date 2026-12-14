@@ -680,8 +680,8 @@ impl Default for HttpConfig {
             listen_address: "0.0.0.0".to_string(),
             port: 8080,
             tls_config: None,
-            cors_enabled: true,
-            cors_origins: vec!["*".to_string()],
+            cors_enabled: false,
+            cors_origins: Vec::new(),
         }
     }
 }
