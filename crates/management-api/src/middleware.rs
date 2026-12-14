@@ -15,8 +15,7 @@ pub fn cors_layer_from_config(config: &HttpConfig) -> CorsLayer {
     if !config.cors_enabled || config.cors_origins.is_empty() {
         // CORS disabled or no origins configured: return a restrictive layer
         // that effectively denies all cross-origin requests by not setting ACAO
-        CorsLayer::new()
-            .allow_origin(AllowOrigin::exact("null".parse::<HeaderValue>().unwrap()))
+        CorsLayer::new().allow_origin(AllowOrigin::exact("null".parse::<HeaderValue>().unwrap()))
     } else {
         // CORS enabled with explicit origins: allow only those origins
         let origins: Vec<HeaderValue> = config
