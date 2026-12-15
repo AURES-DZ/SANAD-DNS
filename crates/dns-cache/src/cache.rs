@@ -133,6 +133,13 @@ impl DnsCacheEntry {
         effective_ttl.saturating_sub(elapsed_secs)
     }
 
+    /// Time elapsed since this entry was cached
+    pub fn elapsed(&self) -> Duration {
+        SystemTime::now()
+            .duration_since(self.cached_at)
+            .unwrap_or(Duration::MAX)
+    }
+
     /// Check if entry can be served stale (RFC 8767)
     /// Delegates to TtlPolicy::stale_status for RFC 8767 compliant behavior
     pub fn can_serve_stale(&self, ttl_policy: &TtlPolicy) -> bool {
@@ -157,7 +164,7 @@ impl DnsCacheEntry {
     /// Get records with stale TTL for response (RFC 8767)
     /// When serving stale data, RFC 8767 recommends a small TTL (e.g., 30 seconds)
     /// to indicate the data is stale while avoiding cache storms.
-    pub fn records_with_stale_ttl(&self, ttl_policy: &TtlPolicy) -> Vec<Record> {
+    pub fn records_with_stale_ttl(&self, _ttl_policy: &TtlPolicy) -> Vec<Record> {
         // RFC 8767: serve stale with a small TTL (30 seconds default)
         // This avoids clients caching stale data for too long
         let stale_ttl = 30u32;
@@ -807,14 +814,14 @@ mod tests {
 
         // Fresh entry - not expired
         let fresh_age = Duration::from_secs(100);
-        let (can_serve, within_window) = policy.stale_status(fresh_age);
+        let (_can_serve, within_window) = policy.stale_status(fresh_age);
         // Fresh entries are not "stale" but within_stale_window should be true if stale_ttl > age
         assert!(within_window);
 
         // Expired but within stale window
-        let expired_age = Duration::from_secs(50000); // > max_ttl (86400) but < stale_ttl (86400)
-                                                      // Actually with default policy, max_ttl == stale_ttl == 86400
-                                                      // So an entry at 50000 seconds is not yet expired
+        let _expired_age = Duration::from_secs(50000); // > max_ttl (86400) but < stale_ttl (86400)
+                                                       // Actually with default policy, max_ttl == stale_ttl == 86400
+                                                       // So an entry at 50000 seconds is not yet expired
 
         // Test with entry well past TTL but within stale window
         let policy_short = TtlPolicy {
@@ -832,11 +839,11 @@ mod tests {
 
         let age_within_stale = Duration::from_secs(500); // expired (TTL 100) but within stale (1000)
         let (can_serve, within_window) = policy_short.stale_status(age_within_stale);
-        assert!(!can_serve); // serve_stale_enabled is true but entry is expired
-        assert!(within_window); // but within stale window
+        assert!(can_serve); // serve_stale_enabled and age < stale_ttl: stale may be served
+        assert!(within_window); // within stale window
 
         // With serve_stale_enabled = true
-        let (can_serve, within_window) = policy_short.stale_status(age_within_stale);
+        let (_can_serve, within_window) = policy_short.stale_status(age_within_stale);
         assert!(within_window);
 
         // Beyond stale window

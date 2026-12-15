@@ -469,13 +469,10 @@ impl ConfigValidator {
         Ok(())
     }
 
-    fn validate_negative_cache(&self, nc: &NegativeCacheConfig) -> Result<()> {
-        if nc.max_negative_ttl > 0 && nc.max_negative_ttl < 1 {
-            return Err(ConfigError::InvalidValue(
-                "dns.negative_cache.max_negative_ttl must be >= 1 when set".into(),
-            )
-            .into());
-        }
+    fn validate_negative_cache(&self, _nc: &NegativeCacheConfig) -> Result<()> {
+        // Every u32 is valid here: 0 means "use the global negative TTL"
+        // (see NegativeCacheConfig::max_negative_ttl), and any positive
+        // value is a usable ceiling. Nothing to reject.
         Ok(())
     }
 }

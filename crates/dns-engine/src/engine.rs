@@ -441,17 +441,16 @@ impl DnsEngine {
         } else {
             dns_cache::TtlPolicy::default()
         };
-        let negative_cache_config = config.dns.negative_cache.clone().unwrap_or_default();
-
         // Update config
         *self.config.write() = config.clone();
 
-        // Update cache TTL policy and negative cache config
-        {
-            let mut cache = Arc::get_mut(&mut self.cache).unwrap();
-            cache.set_ttl_policy(ttl_policy);
-            // Note: negative_cache_config cannot be changed at runtime without recreating the cache
-            // This would require a more complex implementation
+        // Update cache TTL policy. The negative-cache ceiling cannot be
+        // changed at runtime without recreating the cache, so it is not
+        // applied here. The cache Arc is usually shared with the pipeline,
+        // so Arc::get_mut may return None; log and skip instead of panicking.
+        match Arc::get_mut(&mut self.cache) {
+            Some(cache) => cache.set_ttl_policy(ttl_policy),
+            None => warn!("cache Arc is shared; TTL policy reload skipped (config stored)"),
         }
 
         // Update policy engine
