@@ -9,12 +9,14 @@ pub mod doh_server;
 pub mod doq_server;
 pub mod dot_server;
 pub mod tcp_server;
+pub mod tls_config;
 pub mod udp_server;
 pub mod upstream;
 
 pub use doh_server::{DohServer, DohServerConfig};
 pub use doq_server::{DoqServer, DoqServerConfig};
 pub use dot_server::{DotServer, DotServerConfig};
+pub use tls_config::{build_server_config_rustls, build_server_config_tokio};
 pub use tcp_server::{TcpServer, TcpServerConfig};
 pub use udp_server::{UdpServer, UdpServerConfig};
 
