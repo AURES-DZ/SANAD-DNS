@@ -9,6 +9,7 @@ use std::time::Duration;
 use std::time::Instant;
 use tracing::{info, warn};
 
+use crate::access_control::build_access_control;
 use crate::context::QueryContext;
 use crate::pipeline::Pipeline;
 use crate::EngineStats;
@@ -82,8 +83,12 @@ impl DnsEngine {
         // Initialize policy engine
         let policy_engine = Arc::new(PolicyEngine::new(&config.read()));
 
+        // Initialize access control
+        let access_control = build_access_control(&config.read());
+
         // Initialize pipeline
         let pipeline = Pipeline::new(
+            access_control,
             filter_engine.clone(),
             cache.clone(),
             resolver.clone(),
