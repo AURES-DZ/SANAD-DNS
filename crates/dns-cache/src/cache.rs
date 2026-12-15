@@ -735,7 +735,8 @@ mod tests {
 
     #[test]
     fn test_cached_record_svcb_roundtrip() {
-        use hickory_proto::rr::rdata::{SvcParamKey, SvcParamValue, SVCB};
+        use hickory_proto::rr::rdata::svcb::{SvcParamKey, SvcParamValue};
+        use hickory_proto::rr::rdata::SVCB;
 
         let svcb = SVCB::new(
             1,
