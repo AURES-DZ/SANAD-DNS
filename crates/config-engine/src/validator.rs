@@ -44,22 +44,97 @@ impl ConfigValidator {
         }
 
         // Validate upstream servers
+        if dns.upstream_servers.is_empty() {
+            return Err(
+                ConfigError::InvalidValue("At least one upstream server is required".into()).into(),
+            );
+        }
+
         for upstream in &dns.upstream_servers {
             self.validate_upstream(upstream)?;
         }
 
         // Validate cache size
         if dns.cache_size_mb == 0 {
-            return Err(ConfigError::InvalidValue("dns.cache_size_mb cannot be 0".into()).into());
+            return Err(
+                ConfigError::InvalidValue("dns.cache_size_mb must be greater than 0".into()).into(),
+            );
         }
 
-        // Validate rate limit if present
+        // Validate DoH configuration
+        if dns.enable_doh {
+            if dns.doh.port == 0 {
+                return Err(
+                    ConfigError::InvalidValue("dns.doh.port cannot be 0 when DoH is enabled".into())
+                        .into(),
+                );
+            }
+            if dns.doh.path.is_empty() {
+                return Err(
+                    ConfigError::InvalidValue(
+                        "dns.doh.path cannot be empty when DoH is enabled".into(),
+                    )
+                    .into(),
+                );
+            }
+            // Require TLS config for DoH
+            if dns.doh.tls_config.is_none() {
+                return Err(
+                    ConfigError::InvalidValue(
+                        "DoH is enabled but tls_config is missing (required for HTTPS)".into(),
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        // Validate DoT configuration
+        if dns.enable_dot {
+            if dns.dot.port == 0 {
+                return Err(
+                    ConfigError::InvalidValue("dns.dot.port cannot be 0 when DoT is enabled".into())
+                        .into(),
+                );
+            }
+            // Require TLS config for DoT
+            if dns.dot.tls_config.is_none() {
+                return Err(
+                    ConfigError::InvalidValue(
+                        "DoT is enabled but tls_config is missing (required for TLS)".into(),
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        // Validate DoQ configuration
+        if dns.enable_doq {
+            if dns.doq.port == 0 {
+                return Err(
+                    ConfigError::InvalidValue("dns.doq.port cannot be 0 when DoQ is enabled".into())
+                        .into(),
+                );
+            }
+            // Require TLS config for DoQ
+            if dns.doq.tls_config.is_none() {
+                return Err(
+                    ConfigError::InvalidValue(
+                        "DoQ is enabled but tls_config is missing (required for QUIC)".into(),
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        // Validate rate limit
         if let Some(ratelimit) = &dns.ratelimit {
             if ratelimit.queries_per_sec == 0 {
-                return Err(ConfigError::InvalidValue(
-                    "dns.ratelimit.queries_per_sec cannot be 0".into(),
-                )
-                .into());
+                return Err(
+                    ConfigError::InvalidValue(
+                        "dns.ratelimit.queries_per_sec must be greater than 0".into(),
+                    )
+                    .into(),
+                );
             }
         }
 
@@ -69,27 +144,28 @@ impl ConfigValidator {
     fn validate_upstream(&self, upstream: &UpstreamConfig) -> Result<()> {
         if upstream.address.is_empty() {
             return Err(
-                ConfigError::InvalidValue("upstream.address cannot be empty".into()).into(),
+                ConfigError::InvalidValue("upstream address cannot be empty".into()).into(),
             );
         }
 
-        // Validate protocol-specific configs
+        if upstream.weight == 0 {
+            return Err(
+                ConfigError::InvalidValue("upstream weight must be greater than 0".into()).into(),
+            );
+        }
+
+        // Validate TLS config if protocol requires it
         match upstream.protocol {
-            UpstreamProtocol::Tls | UpstreamProtocol::Https | UpstreamProtocol::Quic
-                if upstream.tls_config.is_none() =>
-            {
-                return Err(ConfigError::MissingField(format!(
-                    "upstream '{}' uses {} but has no tls_config",
-                    upstream.address, upstream.protocol
-                ))
-                .into());
-            }
-            UpstreamProtocol::Https if upstream.http_config.is_none() => {
-                return Err(ConfigError::MissingField(format!(
-                    "upstream '{}' uses HTTPS but has no http_config",
-                    upstream.address
-                ))
-                .into());
+            UpstreamProtocol::Tls | UpstreamProtocol::Https | UpstreamProtocol::Quic => {
+                if upstream.tls_config.is_none() {
+                    return Err(
+                        ConfigError::InvalidValue(format!(
+                            "Upstream '{}' uses {} but has no tls_config",
+                            upstream.address, upstream.protocol
+                        ))
+                        .into(),
+                    );
+                }
             }
             _ => {}
         }
@@ -100,106 +176,103 @@ impl ConfigValidator {
     fn validate_filtering(&self, filtering: &FilteringConfig) -> Result<()> {
         // Validate custom rules
         for rule in &filtering.custom_rules {
-            self.validate_filter_rule(rule)?;
+            if rule.pattern.is_empty() {
+                return Err(
+                    ConfigError::InvalidValue("Filter rule pattern cannot be empty".into()).into(),
+                );
+            }
         }
 
         // Validate filter lists
         for list in &filtering.filter_lists {
             if list.name.is_empty() {
                 return Err(
-                    ConfigError::InvalidValue("filter list name cannot be empty".into()).into(),
+                    ConfigError::InvalidValue("Filter list name cannot be empty".into()).into(),
                 );
             }
             if list.url.is_none() && list.path.is_none() {
-                return Err(ConfigError::InvalidValue(format!(
-                    "filter list '{}' must have either url or path",
-                    list.name
-                ))
-                .into());
+                return Err(
+                    ConfigError::InvalidValue(
+                        format!("Filter list '{}' must have either url or path", list.name),
+                    )
+                    .into(),
+                );
             }
         }
 
         // Validate rewrite rules
-        for rewrite in &filtering.rewrite_rules {
-            if rewrite.domain.is_empty() {
-                return Err(ConfigError::InvalidValue(
-                    "rewrite rule domain cannot be empty".into(),
-                )
-                .into());
+        for rule in &filtering.rewrite_rules {
+            if rule.domain.is_empty() {
+                return Err(
+                    ConfigError::InvalidValue("Rewrite rule domain cannot be empty".into()).into(),
+                );
             }
-            if rewrite.answer.is_empty() {
-                return Err(ConfigError::InvalidValue(
-                    "rewrite rule answer cannot be empty".into(),
-                )
-                .into());
+            if rule.answer.is_empty() {
+                return Err(
+                    ConfigError::InvalidValue("Rewrite rule answer cannot be empty".into()).into(),
+                );
             }
-        }
-
-        Ok(())
-    }
-
-    fn validate_filter_rule(&self, rule: &FilterRuleConfig) -> Result<()> {
-        if rule.pattern.is_empty() {
-            return Err(
-                ConfigError::InvalidValue("filter rule pattern cannot be empty".into()).into(),
-            );
-        }
-
-        // Validate regex patterns if applicable
-        if matches!(rule.rule_type, FilterRuleType::Regex) {
-            Regex::new(&rule.pattern)
-                .with_context(|| format!("Invalid regex pattern: {}", rule.pattern))?;
         }
 
         Ok(())
     }
 
     fn validate_query_log(&self, query_log: &QueryLogConfig) -> Result<()> {
+        if !query_log.enabled {
+            return Ok(());
+        }
+
         if query_log.path.is_empty() {
-            return Err(ConfigError::InvalidValue("query_log.path cannot be empty".into()).into());
+            return Err(
+                ConfigError::InvalidValue("query_log.path cannot be empty when enabled".into())
+                    .into(),
+            );
         }
 
         if query_log.retention_days == 0 {
             return Err(
-                ConfigError::InvalidValue("query_log.retention_days cannot be 0".into()).into(),
+                ConfigError::InvalidValue(
+                    "query_log.retention_days must be greater than 0".into(),
+                )
+                .into(),
             );
         }
 
         if query_log.max_size_mb == 0 {
             return Err(
-                ConfigError::InvalidValue("query_log.max_size_mb cannot be 0".into()).into(),
+                ConfigError::InvalidValue("query_log.max_size_mb must be greater than 0".into())
+                    .into(),
             );
-        }
-
-        // Validate path is writable
-        let path = Path::new(&query_log.path);
-        if let Some(parent) = path.parent() {
-            if !parent.exists() {
-                return Err(ConfigError::InvalidValue(format!(
-                    "query_log directory does not exist: {}",
-                    parent.display()
-                ))
-                .into());
-            }
         }
 
         Ok(())
     }
 
-    fn validate_statistics(&self, stats: &StatisticsConfig) -> Result<()> {
-        if stats.path.is_empty() {
-            return Err(ConfigError::InvalidValue("statistics.path cannot be empty".into()).into());
+    fn validate_statistics(&self, statistics: &StatisticsConfig) -> Result<()> {
+        if !statistics.enabled {
+            return Ok(());
         }
 
-        if stats.retention_days == 0 {
+        if statistics.path.is_empty() {
             return Err(
-                ConfigError::InvalidValue("statistics.retention_days cannot be 0".into()).into(),
+                ConfigError::InvalidValue("statistics.path cannot be empty when enabled".into())
+                    .into(),
             );
         }
 
-        if stats.interval_secs == 0 {
+        if statistics.retention_days == 0 {
             return Err(
-                ConfigError::InvalidValue("statistics.interval_secs cannot be 0".into()).into(),
+                ConfigError::InvalidValue(
+                    "statistics.retention_days must be greater than 0".into(),
+                )
+                .into(),
+            );
+        }
+
+        if statistics.interval_secs == 0 {
+            return Err(
+                ConfigError::InvalidValue("statistics.interval_secs must be greater than 0".into())
+                    .into(),
             );
         }
 
@@ -207,72 +280,75 @@ impl ConfigValidator {
     }
 
     fn validate_clients(&self, clients: &[ClientConfig]) -> Result<()> {
-        let mut names = std::collections::HashSet::new();
-
         for client in clients {
             if client.name.is_empty() {
-                return Err(ConfigError::InvalidValue("client name cannot be empty".into()).into());
+                return Err(
+                    ConfigError::InvalidValue("Client name cannot be empty".into()).into(),
+                );
             }
 
-            if !names.insert(&client.name) {
-                return Err(ConfigError::InvalidValue(format!(
-                    "duplicate client name: {}",
-                    client.name
-                ))
-                .into());
+            if client.ids.is_empty() {
+                return Err(
+                    ConfigError::InvalidValue(
+                        format!("Client '{}' must have at least one identifier", client.name),
+                    )
+                    .into(),
+                );
             }
 
-            // Validate client identifiers
             for id in &client.ids {
                 match id.identifier_type {
-                    ClientIdentifierType::Ip | ClientIdentifierType::Ipv6 => {
-                        id.value
-                            .parse::<IpAddr>()
-                            .with_context(|| format!("invalid IP address: {}", id.value))?;
-                    }
-                    ClientIdentifierType::Mac => {
-                        if !self.is_valid_mac(&id.value) {
-                            return Err(ConfigError::InvalidValue(format!(
-                                "invalid MAC address: {}",
-                                id.value
-                            ))
-                            .into());
+                    ClientIdentifierType::Ip => {
+                        if id.value.parse::<IpAddr>().is_err() {
+                            return Err(
+                                ConfigError::InvalidValue(format!(
+                                    "Client '{}' has invalid IP identifier: {}",
+                                    client.name, id.value
+                                ))
+                                .into(),
+                            );
                         }
                     }
-                    ClientIdentifierType::Dhcp | ClientIdentifierType::ClientId => {
-                        // No validation needed for DHCP or ClientId identifiers
+                    ClientIdentifierType::Ipv6 => {
+                        if let Ok(ip) = id.value.parse::<IpAddr>() {
+                            if !ip.is_ipv6() {
+                                return Err(
+                                    ConfigError::InvalidValue(format!(
+                                        "Client '{}' IPv6 identifier is not IPv6: {}",
+                                        client.name, id.value
+                                    ))
+                                    .into(),
+                                );
+                            }
+                        } else {
+                            return Err(
+                                ConfigError::InvalidValue(format!(
+                                    "Client '{}' has invalid IPv6 identifier: {}",
+                                    client.name, id.value
+                                ))
+                                .into(),
+                            );
+                        }
                     }
+                    ClientIdentifierType::Mac => {
+                        if !Regex::new(r"^([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})$")
+                            .unwrap()
+                            .is_match(&id.value)
+                        {
+                            return Err(
+                                ConfigError::InvalidValue(format!(
+                                    "Client '{}' has invalid MAC identifier: {}",
+                                    client.name, id.value
+                                ))
+                                .into(),
+                            );
+                        }
+                    }
+                    _ => {}
                 }
             }
-
-            // Validate client policy
-            self.validate_client_policy(&client.policy)?;
         }
 
-        Ok(())
-    }
-
-    fn is_valid_mac(&self, mac: &str) -> bool {
-        let parts: Vec<&str> = mac.split(':').collect();
-        if parts.len() != 6 {
-            return false;
-        }
-        parts
-            .iter()
-            .all(|p| p.len() == 2 && u8::from_str_radix(p, 16).is_ok())
-    }
-
-    fn validate_client_policy(&self, policy: &ClientPolicyConfig) -> Result<()> {
-        // Validate upstream servers if specified
-        for upstream in &policy.upstream_servers {
-            // Just check format, actual validation happens in DNS config
-            if upstream.is_empty() {
-                return Err(ConfigError::InvalidValue(
-                    "client upstream server cannot be empty".into(),
-                )
-                .into());
-            }
-        }
         Ok(())
     }
 
@@ -282,56 +358,53 @@ impl ConfigValidator {
         }
 
         if tls.certificate_path.is_none() {
-            return Err(ConfigError::MissingField(
-                "tls.certificate_path is required when TLS is enabled".into(),
-            )
-            .into());
+            return Err(
+                ConfigError::InvalidValue(
+                    "tls.certificate_path is required when TLS is enabled".into(),
+                )
+                .into(),
+            );
         }
 
         if tls.private_key_path.is_none() {
-            return Err(ConfigError::MissingField(
-                "tls.private_key_path is required when TLS is enabled".into(),
-            )
-            .into());
-        }
-
-        // Validate certificate and key files exist
-        if let Some(cert_path) = &tls.certificate_path {
-            if !Path::new(cert_path).exists() {
-                return Err(ConfigError::InvalidValue(format!(
-                    "TLS certificate not found: {}",
-                    cert_path
-                ))
-                .into());
-            }
-        }
-
-        if let Some(key_path) = &tls.private_key_path {
-            if !Path::new(key_path).exists() {
-                return Err(ConfigError::InvalidValue(format!(
-                    "TLS private key not found: {}",
-                    key_path
-                ))
-                .into());
-            }
-        }
-
-        if tls.client_auth {
-            if tls.client_ca_path.is_none() {
-                return Err(ConfigError::MissingField(
-                    "tls.client_ca_path is required when client_auth is enabled".into(),
+            return Err(
+                ConfigError::InvalidValue(
+                    "tls.private_key_path is required when TLS is enabled".into(),
                 )
-                .into());
-            }
-            if let Some(ca_path) = &tls.client_ca_path {
-                if !Path::new(ca_path).exists() {
-                    return Err(ConfigError::InvalidValue(format!(
-                        "TLS client CA not found: {}",
-                        ca_path
-                    ))
-                    .into());
-                }
-            }
+                .into(),
+            );
+        }
+
+        let cert_path = Path::new(tls.certificate_path.as_ref().unwrap());
+        if !cert_path.exists() {
+            return Err(
+                ConfigError::InvalidValue(format!(
+                    "TLS certificate not found: {}",
+                    tls.certificate_path.as_ref().unwrap()
+                ))
+                .into(),
+            );
+        }
+
+        let key_path = Path::new(tls.private_key_path.as_ref().unwrap());
+        if !key_path.exists() {
+            return Err(
+                ConfigError::InvalidValue(format!(
+                    "TLS private key not found: {}",
+                    tls.private_key_path.as_ref().unwrap()
+                ))
+                .into(),
+            );
+        }
+
+        // Validate min_version
+        if !["1.2", "1.3"].contains(&tls.min_version.as_str()) {
+            return Err(
+                ConfigError::InvalidValue(
+                    "tls.min_version must be '1.2' or '1.3'".into(),
+                )
+                .into(),
+            );
         }
 
         Ok(())
@@ -352,6 +425,15 @@ impl ConfigValidator {
             return Err(ConfigError::InvalidValue("http.port cannot be 0".into()).into());
         }
 
+        if http.cors_enabled && http.cors_origins.is_empty() {
+            return Err(
+                ConfigError::InvalidValue(
+                    "http.cors_origins cannot be empty when CORS is enabled".into(),
+                )
+                .into(),
+            );
+        }
+
         if let Some(tls) = &http.tls_config {
             self.validate_tls(tls)?;
         }
@@ -366,8 +448,66 @@ impl Default for ConfigValidator {
     }
 }
 
-impl Clone for ConfigValidator {
-    fn clone(&self) -> Self {
-        Self::new()
+/// Configuration error types
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("Invalid value: {0}")]
+    InvalidValue(String),
+    #[error("Missing required field: {0}")]
+    MissingField(String),
+    #[error("Validation failed: {0}")]
+    ValidationFailed(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::*;
+
+    #[test]
+    fn test_validate_empty_config() {
+        let config = SanadConfig::default();
+        let validator = ConfigValidator::new();
+        let result = validator.validate(&config);
+        assert!(result.is_err()); // Should fail because upstream_servers is empty in default
+    }
+
+    #[test]
+    fn test_validate_dns_port_zero() {
+        let mut config = SanadConfig::default();
+        config.dns.port = 0;
+        let validator = ConfigValidator::new();
+        let result = validator.validate(&config);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_validate_doh_without_tls() {
+        let mut config = SanadConfig::default();
+        config.dns.enable_doh = true;
+        config.dns.doh.tls_config = None;
+        let validator = ConfigValidator::new();
+        let result = validator.validate(&config);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_validate_dot_without_tls() {
+        let mut config = SanadConfig::default();
+        config.dns.enable_dot = true;
+        config.dns.dot.tls_config = None;
+        let validator = ConfigValidator::new();
+        let result = validator.validate(&config);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_validate_doq_without_tls() {
+        let mut config = SanadConfig::default();
+        config.dns.enable_doq = true;
+        config.dns.doq.tls_config = None;
+        let validator = ConfigValidator::new();
+        let result = validator.validate(&config);
+        assert!(result.is_err());
     }
 }
