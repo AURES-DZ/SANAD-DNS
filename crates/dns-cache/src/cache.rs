@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use tracing::debug;
 
 use crate::ttl::TtlPolicy;
+use config_engine::NegativeCacheConfig;
 
 /// DNS Cache Key - includes all factors that make a DNS response unique
 #[derive(Debug, Clone, Eq, PartialEq, Hash, Serialize, Deserialize)]
@@ -133,20 +134,13 @@ impl DnsCacheEntry {
     }
 
     /// Check if entry can be served stale (RFC 8767)
+    /// Delegates to TtlPolicy::stale_status for RFC 8767 compliant behavior
     pub fn can_serve_stale(&self, ttl_policy: &TtlPolicy) -> bool {
-        if !ttl_policy.serve_stale_enabled {
-            return false;
-        }
-
-        let elapsed = SystemTime::now()
-            .duration_since(self.cached_at)
-            .unwrap_or(Duration::MAX);
-
-        let stale_ttl = ttl_policy.stale_ttl.unwrap_or(ttl_policy.max_ttl);
-        elapsed < Duration::from_secs(stale_ttl as u64)
+        let (can_serve, _) = ttl_policy.stale_status(self.elapsed());
+        can_serve
     }
 
-    /// Get records with adjusted TTL for response
+    /// Get records with adjusted TTL for response (fresh entry)
     pub fn records_with_ttl(&self, ttl_policy: &TtlPolicy) -> Vec<Record> {
         let remaining_ttl = self.remaining_ttl(ttl_policy);
 
@@ -155,6 +149,24 @@ impl DnsCacheEntry {
             .filter_map(|cr| {
                 let mut record = cr.to_record()?;
                 record.ttl = remaining_ttl;
+                Some(record)
+            })
+            .collect()
+    }
+
+    /// Get records with stale TTL for response (RFC 8767)
+    /// When serving stale data, RFC 8767 recommends a small TTL (e.g., 30 seconds)
+    /// to indicate the data is stale while avoiding cache storms.
+    pub fn records_with_stale_ttl(&self, ttl_policy: &TtlPolicy) -> Vec<Record> {
+        // RFC 8767: serve stale with a small TTL (30 seconds default)
+        // This avoids clients caching stale data for too long
+        let stale_ttl = 30u32;
+
+        self.records
+            .iter()
+            .filter_map(|cr| {
+                let mut record = cr.to_record()?;
+                record.ttl = stale_ttl;
                 Some(record)
             })
             .collect()
@@ -243,8 +255,10 @@ pub struct DnsCache {
     ttl_policy: TtlPolicy,
     /// Cache statistics
     stats: Arc<CacheStats>,
-    /// Negative cache (separate for faster NXDOMAIN lookups)
+    /// Negative cache (separate for faster NXDOMAIN lookups) - bounded by config
     negative_cache: DashMap<DnsCacheKey, DnsCacheEntry>,
+    /// Negative cache configuration (ceiling for entries/memory)
+    negative_cache_config: NegativeCacheConfig,
     /// Maximum cache size per shard
     #[allow(dead_code)]
     max_size_per_shard: usize,
@@ -294,6 +308,21 @@ impl CacheStats {
 impl DnsCache {
     /// Create a new DNS cache
     pub fn new(max_size: usize, num_shards: usize, ttl_policy: TtlPolicy) -> Self {
+        Self::with_negative_cache_config(
+            max_size,
+            num_shards,
+            ttl_policy,
+            NegativeCacheConfig::default(),
+        )
+    }
+
+    /// Create a new DNS cache with negative cache configuration
+    pub fn with_negative_cache_config(
+        max_size: usize,
+        num_shards: usize,
+        ttl_policy: TtlPolicy,
+        negative_cache_config: NegativeCacheConfig,
+    ) -> Self {
         // Ensure num_shards is power of 2
         let num_shards = num_shards.next_power_of_two();
         let shard_size = (max_size / num_shards).max(1000);
@@ -308,6 +337,7 @@ impl DnsCache {
             ttl_policy,
             stats: Arc::new(CacheStats::default()),
             negative_cache: DashMap::new(),
+            negative_cache_config,
             max_size_per_shard: shard_size,
         }
     }
@@ -332,6 +362,30 @@ impl DnsCache {
         (hasher.finish() as usize) & (self.num_shards - 1)
     }
 
+    /// Check if negative cache has reached its ceiling and evict oldest if needed
+    fn enforce_negative_cache_ceiling(&self) {
+        let max_entries = self.negative_cache_config.max_entries;
+        if max_entries > 0 && self.negative_cache.len() >= max_entries {
+            // Evict oldest entries (simple FIFO eviction for DashMap)
+            // In a production system, you'd want LRU, but DashMap doesn't support it natively
+            // We'll remove a batch of entries to avoid doing this on every insert
+            let to_remove: Vec<DnsCacheKey> = self
+                .negative_cache
+                .iter()
+                .take((max_entries / 10).max(1))
+                .map(|entry| entry.key().clone())
+                .collect();
+            for key in to_remove {
+                self.negative_cache.remove(&key);
+                self.stats
+                    .evictions
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        // Note: max_memory_bytes enforcement would require tracking entry sizes
+        // which adds overhead. For now, we rely on max_entries as the primary ceiling.
+    }
+
     /// Lookup a key in the cache
     pub fn get(&self, key: &DnsCacheKey) -> Option<DnsCacheEntry> {
         // Check negative cache first
@@ -345,6 +399,7 @@ impl DnsCache {
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 return Some(entry.clone());
             } else {
+                // Expired negative entry - remove it
                 self.negative_cache.remove(key);
             }
         }
@@ -359,15 +414,26 @@ impl DnsCache {
                     .hits
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 return Some(entry.clone());
-            } else if entry.can_serve_stale(&self.ttl_policy) {
-                // Serve stale
-                self.stats
-                    .stale_served
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                self.stats
-                    .hits
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                return Some(entry.clone());
+            } else {
+                // Entry expired - check RFC 8767 stale status
+                let (can_serve_stale, within_stale_window) =
+                    self.ttl_policy.stale_status(entry.elapsed());
+                if can_serve_stale {
+                    // Serve stale (RFC 8767: serve stale while revalidating)
+                    self.stats
+                        .stale_served
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    self.stats
+                        .hits
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    return Some(entry.clone());
+                } else if within_stale_window {
+                    // Entry is within stale window but serve_stale is disabled
+                    // Don't serve stale, but don't remove yet (let background cleanup handle it)
+                } else {
+                    // Entry is beyond stale window - it's truly expired
+                    // Note: QuickCache handles its own eviction, but we could explicitly remove
+                }
             }
         }
 
@@ -386,7 +452,7 @@ impl DnsCache {
         let shard_idx = self.shard_index(&key);
         let shard = &self.shards[shard_idx];
 
-        // Check if we need to evict
+        // Check if we need to evict from positive cache
         if shard.cache.len() >= shard.max_size {
             self.stats
                 .evictions
@@ -394,6 +460,8 @@ impl DnsCache {
         }
 
         if entry.is_negative {
+            // Enforce negative cache ceiling before inserting
+            self.enforce_negative_cache_ceiling();
             self.negative_cache.insert(key, entry);
         } else {
             shard.cache.insert(key, entry);
@@ -477,7 +545,13 @@ impl DnsCache {
             negative_entries: negative,
             max_positive_entries: max_positive,
             num_shards: self.num_shards,
+            negative_cache_max_entries: self.negative_cache_config.max_entries,
         }
+    }
+
+    /// Get negative cache configuration
+    pub fn negative_cache_config(&self) -> &NegativeCacheConfig {
+        &self.negative_cache_config
     }
 }
 
@@ -501,6 +575,7 @@ pub struct CacheSizeInfo {
     pub negative_entries: usize,
     pub max_positive_entries: usize,
     pub num_shards: usize,
+    pub negative_cache_max_entries: usize,
 }
 
 #[cfg(test)]
@@ -702,6 +777,73 @@ mod tests {
         let info = cache.size_info();
         assert_eq!(info.positive_entries, 100);
         assert_eq!(info.num_shards, 8);
+        assert_eq!(info.negative_cache_max_entries, 0); // default is unlimited
+    }
+
+    #[test]
+    fn test_negative_cache_ceiling() {
+        let config = NegativeCacheConfig {
+            max_entries: 10,
+            max_memory_bytes: 0,
+            max_negative_ttl: 0,
+        };
+        let cache = DnsCache::with_negative_cache_config(1000, 4, TtlPolicy::default(), config);
+
+        // Insert 15 negative entries
+        for i in 0..15 {
+            let key = DnsCacheKey::simple(&format!("nxdomain{}.com", i), RecordType::A);
+            let entry = DnsCacheEntry::new(Vec::new(), 300, false, true, Some(3));
+            cache.insert(key, entry);
+        }
+
+        // Should have evicted some entries (at least 5, but we evict in batches)
+        let info = cache.size_info();
+        assert!(info.negative_entries <= 10);
+    }
+
+    #[test]
+    fn test_stale_status_rfc8767() {
+        let policy = TtlPolicy::default();
+
+        // Fresh entry - not expired
+        let fresh_age = Duration::from_secs(100);
+        let (can_serve, within_window) = policy.stale_status(fresh_age);
+        // Fresh entries are not "stale" but within_stale_window should be true if stale_ttl > age
+        assert!(within_window);
+
+        // Expired but within stale window
+        let expired_age = Duration::from_secs(50000); // > max_ttl (86400) but < stale_ttl (86400)
+                                                      // Actually with default policy, max_ttl == stale_ttl == 86400
+                                                      // So an entry at 50000 seconds is not yet expired
+
+        // Test with entry well past TTL but within stale window
+        let policy_short = TtlPolicy {
+            min_ttl: 1,
+            max_ttl: 100,
+            negative_ttl: 60,
+            serve_stale_enabled: true,
+            stale_ttl: Some(1000), // stale window extends beyond max_ttl
+            stale_refresh_timeout_ms: 1800,
+            cname_ttl: 3600,
+            respect_authoritative: true,
+            wildcard_ttl: 3600,
+            referral_ttl: 3600,
+        };
+
+        let age_within_stale = Duration::from_secs(500); // expired (TTL 100) but within stale (1000)
+        let (can_serve, within_window) = policy_short.stale_status(age_within_stale);
+        assert!(!can_serve); // serve_stale_enabled is true but entry is expired
+        assert!(within_window); // but within stale window
+
+        // With serve_stale_enabled = true
+        let (can_serve, within_window) = policy_short.stale_status(age_within_stale);
+        assert!(within_window);
+
+        // Beyond stale window
+        let age_beyond_stale = Duration::from_secs(2000);
+        let (can_serve, within_window) = policy_short.stale_status(age_beyond_stale);
+        assert!(!can_serve);
+        assert!(!within_window);
     }
 
     #[test]
@@ -940,5 +1082,233 @@ mod tests {
             }
             other => panic!("Expected RData::Unknown, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn test_serve_stale_rfc8767_fresh_entry() {
+        let cache = DnsCache::default();
+        let key = DnsCacheKey::simple("example.com", RecordType::A);
+        let entry = DnsCacheEntry::new(
+            vec![Record::from_rdata(
+                "example.com.".parse().unwrap(),
+                3600,
+                RData::A(A(Ipv4Addr::new(192, 0, 2, 1))),
+            )],
+            3600,
+            false,
+            false,
+            None,
+        );
+        cache.insert(key.clone(), entry);
+
+        // Fresh entry - should be served with remaining TTL
+        let served = cache.get(&key).expect("cache entry must hit");
+        assert!(!served.is_expired(cache.ttl_policy()));
+        let records = served.records_with_ttl(cache.ttl_policy());
+        assert_eq!(records.len(), 1);
+        // TTL should be close to original (3600 - small elapsed)
+        assert!(records[0].ttl > 3500 && records[0].ttl <= 3600);
+    }
+
+    #[test]
+    fn test_serve_stale_rfc8767_expired_but_within_stale_window() {
+        let policy = TtlPolicy {
+            min_ttl: 1,
+            max_ttl: 10, // Short TTL for testing
+            negative_ttl: 5,
+            serve_stale_enabled: true,
+            stale_ttl: Some(100), // Stale window extends beyond TTL
+            stale_refresh_timeout_ms: 1800,
+            cname_ttl: 3600,
+            respect_authoritative: true,
+            wildcard_ttl: 3600,
+            referral_ttl: 3600,
+        };
+        let cache = DnsCache::new(1000, 4, policy);
+        let key = DnsCacheKey::simple("stale.example.com", RecordType::A);
+        let entry = DnsCacheEntry::new(
+            vec![Record::from_rdata(
+                "stale.example.com.".parse().unwrap(),
+                10,
+                RData::A(A(Ipv4Addr::new(192, 0, 2, 1))),
+            )],
+            10,
+            false,
+            false,
+            None,
+        );
+        cache.insert(key.clone(), entry);
+
+        // Wait for TTL to expire but still within stale window
+        std::thread::sleep(Duration::from_secs(15));
+
+        // Entry should be expired but served stale
+        let served = cache.get(&key).expect("stale entry must be served");
+        assert!(served.is_expired(cache.ttl_policy()));
+        let (can_serve, within_window) = cache.ttl_policy().stale_status(served.elapsed());
+        assert!(can_serve);
+        assert!(within_window);
+
+        // Records should have stale TTL (30 seconds)
+        let records = served.records_with_stale_ttl(cache.ttl_policy());
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].ttl, 30); // RFC 8767 stale TTL
+    }
+
+    #[test]
+    fn test_serve_stale_disabled() {
+        let policy = TtlPolicy {
+            min_ttl: 1,
+            max_ttl: 10,
+            negative_ttl: 5,
+            serve_stale_enabled: false, // Disabled
+            stale_ttl: Some(100),
+            stale_refresh_timeout_ms: 1800,
+            cname_ttl: 3600,
+            respect_authoritative: true,
+            wildcard_ttl: 3600,
+            referral_ttl: 3600,
+        };
+        let cache = DnsCache::new(1000, 4, policy);
+        let key = DnsCacheKey::simple("disabled.example.com", RecordType::A);
+        let entry = DnsCacheEntry::new(
+            vec![Record::from_rdata(
+                "disabled.example.com.".parse().unwrap(),
+                10,
+                RData::A(A(Ipv4Addr::new(192, 0, 2, 1))),
+            )],
+            10,
+            false,
+            false,
+            None,
+        );
+        cache.insert(key.clone(), entry);
+
+        // Wait for TTL to expire
+        std::thread::sleep(Duration::from_secs(15));
+
+        // Entry should NOT be served when stale is disabled
+        let result = cache.get(&key);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_serve_stale_beyond_stale_window() {
+        let policy = TtlPolicy {
+            min_ttl: 1,
+            max_ttl: 10,
+            negative_ttl: 5,
+            serve_stale_enabled: true,
+            stale_ttl: Some(20), // Short stale window
+            stale_refresh_timeout_ms: 1800,
+            cname_ttl: 3600,
+            respect_authoritative: true,
+            wildcard_ttl: 3600,
+            referral_ttl: 3600,
+        };
+        let cache = DnsCache::new(1000, 4, policy);
+        let key = DnsCacheKey::simple("beyond.example.com", RecordType::A);
+        let entry = DnsCacheEntry::new(
+            vec![Record::from_rdata(
+                "beyond.example.com.".parse().unwrap(),
+                10,
+                RData::A(A(Ipv4Addr::new(192, 0, 2, 1))),
+            )],
+            10,
+            false,
+            false,
+            None,
+        );
+        cache.insert(key.clone(), entry);
+
+        // Wait beyond stale window
+        std::thread::sleep(Duration::from_secs(25));
+
+        // Entry should NOT be served (beyond stale window)
+        let result = cache.get(&key);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_negative_cache_ceiling_eviction() {
+        let config = NegativeCacheConfig {
+            max_entries: 5,
+            max_memory_bytes: 0,
+            max_negative_ttl: 0,
+        };
+        let cache = DnsCache::with_negative_cache_config(1000, 4, TtlPolicy::default(), config);
+
+        // Insert 10 negative entries (double the ceiling)
+        for i in 0..10 {
+            let key = DnsCacheKey::simple(&format!("nx{}.com", i), RecordType::A);
+            let entry = DnsCacheEntry::new(Vec::new(), 300, false, true, Some(3));
+            cache.insert(key, entry);
+        }
+
+        // Should have evicted some entries
+        let info = cache.size_info();
+        assert!(
+            info.negative_entries <= 5,
+            "Negative cache should not exceed ceiling"
+        );
+    }
+
+    #[test]
+    fn test_negative_cache_expired_entries_removed() {
+        let config = NegativeCacheConfig {
+            max_entries: 100,
+            max_memory_bytes: 0,
+            max_negative_ttl: 0,
+        };
+        let policy = TtlPolicy {
+            min_ttl: 1,
+            max_ttl: 10,
+            negative_ttl: 2, // Very short negative TTL
+            serve_stale_enabled: true,
+            stale_ttl: Some(100),
+            stale_refresh_timeout_ms: 1800,
+            cname_ttl: 3600,
+            respect_authoritative: true,
+            wildcard_ttl: 3600,
+            referral_ttl: 3600,
+        };
+        let cache = DnsCache::with_negative_cache_config(1000, 4, policy, config);
+
+        let key = DnsCacheKey::simple("expired-nx.com", RecordType::A);
+        let entry = DnsCacheEntry::new(Vec::new(), 2, false, true, Some(3));
+        cache.insert(key.clone(), entry);
+
+        // Should be available initially
+        assert!(cache.get(&key).is_some());
+
+        // Wait for negative TTL to expire
+        std::thread::sleep(Duration::from_secs(3));
+
+        // Should be removed on next access
+        assert!(cache.get(&key).is_none());
+    }
+
+    #[test]
+    fn test_records_with_stale_ttl() {
+        let policy = TtlPolicy::default();
+        let entry = DnsCacheEntry::new(
+            vec![Record::from_rdata(
+                "example.com.".parse().unwrap(),
+                3600,
+                RData::A(A(Ipv4Addr::new(192, 0, 2, 1))),
+            )],
+            3600,
+            false,
+            false,
+            None,
+        );
+
+        // Fresh entry - records_with_ttl returns remaining TTL
+        let fresh_records = entry.records_with_ttl(&policy);
+        assert!(fresh_records[0].ttl > 3500);
+
+        // Stale TTL is always 30 seconds
+        let stale_records = entry.records_with_stale_ttl(&policy);
+        assert_eq!(stale_records[0].ttl, 30);
     }
 }

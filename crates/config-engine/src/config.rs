@@ -124,7 +124,13 @@ pub struct DnsConfig {
     pub allowed_clients: Vec<String>,
     #[serde(default)]
     pub disallowed_clients: Vec<String>,
-}
+
+    /// TTL and serve-stale policy (RFC 8767)
+    #[serde(default)]
+    pub ttl_policy: Option<TtlPolicyConfig>,
+    /// Negative cache ceiling configuration
+    #[serde(default)]
+    pub negative_cache: Option<NegativeCacheConfig>,}
 
 fn default_upstream_selection() -> UpstreamSelection {
     UpstreamSelection::Parallel
@@ -866,6 +872,62 @@ impl Default for RateLimitConfig {
         }
     }
 }
+
+
+
+/// TTL and serve-stale policy configuration (RFC 8767)
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TtlPolicyConfig {
+    /// Minimum TTL to enforce (seconds)
+    #[serde(default = "default_min_ttl")]
+    pub min_ttl: u32,
+    /// Maximum TTL to enforce (seconds)
+    #[serde(default = "default_max_ttl")]
+    pub max_ttl: u32,
+    /// TTL for negative responses (NXDOMAIN, NODATA) in seconds
+    #[serde(default = "default_negative_ttl")]
+    pub negative_ttl: u32,
+    /// Enable serve-stale (RFC 8767)
+    #[serde(default = "default_true")]
+    pub serve_stale_enabled: bool,
+    /// Maximum stale TTL in seconds (how long to serve expired entries after TTL expiry)
+    /// When None, defaults to max_ttl for backward compatibility
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_ttl: Option<u32>,
+    /// Maximum time to wait for upstream refresh before serving stale (milliseconds)
+    /// This implements the RFC 8767 "stale-while-revalidate" behavior
+    #[serde(default = "default_stale_refresh_timeout_ms")]
+    pub stale_refresh_timeout_ms: u64,
+    /// TTL for CNAME chains in seconds
+    #[serde(default = "default_cname_ttl")]
+    pub cname_ttl: u32,
+    /// Respect authoritative TTL (don't override)
+    #[serde(default = "default_true")]
+    pub respect_authoritative: bool,
+    /// TTL for wildcard responses
+    #[serde(default = "default_wildcard_ttl")]
+    pub wildcard_ttl: u32,
+    /// TTL for referral responses
+    #[serde(default = "default_referral_ttl")]
+    pub referral_ttl: u32,
+}
+
+/// Negative cache ceiling configuration
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct NegativeCacheConfig {
+    /// Maximum number of negative cache entries (0 = unlimited, uses global cache size)
+    #[serde(default)]
+    pub max_entries: usize,
+    /// Maximum memory for negative cache in bytes (0 = unlimited)
+    #[serde(default)]
+    pub max_memory_bytes: usize,
+    /// Maximum TTL for negative entries in seconds (0 = use global negative_ttl)
+    #[serde(default)]
+    pub max_negative_ttl: u32,
+}
+
 
 #[cfg(test)]
 mod tests {

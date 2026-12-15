@@ -115,6 +115,16 @@ impl ConfigValidator {
             }
         }
 
+        // Validate TTL policy if present
+        if let Some(ttl_policy) = &dns.ttl_policy {
+            self.validate_ttl_policy(ttl_policy)?;
+        }
+
+        // Validate negative cache config if present
+        if let Some(negative_cache) = &dns.negative_cache {
+            self.validate_negative_cache(negative_cache)?;
+        }
+
         Ok(())
     }
 
@@ -419,7 +429,54 @@ impl ConfigValidator {
 
         if let Some(tls) = &http.tls_config {
             self.validate_tls(tls)?;
+        
+    fn validate_ttl_policy(&self, ttl: &TtlPolicyConfig) -> Result<()> {
+        if ttl.min_ttl == 0 {
+            return Err(ConfigError::InvalidValue(
+                "dns.ttl_policy.min_ttl cannot be 0".into(),
+            )
+            .into());
         }
+        if ttl.max_ttl < ttl.min_ttl {
+            return Err(ConfigError::InvalidValue(
+                "dns.ttl_policy.max_ttl must be >= min_ttl".into(),
+            )
+            .into());
+        }
+        if ttl.negative_ttl == 0 {
+            return Err(ConfigError::InvalidValue(
+                "dns.ttl_policy.negative_ttl cannot be 0".into(),
+            )
+            .into());
+        }
+        if ttl.stale_refresh_timeout_ms == 0 {
+            return Err(ConfigError::InvalidValue(
+                "dns.ttl_policy.stale_refresh_timeout_ms cannot be 0".into(),
+            )
+            .into());
+        }
+        if let Some(stale_ttl) = ttl.stale_ttl {
+            if stale_ttl < ttl.min_ttl {
+                return Err(ConfigError::InvalidValue(
+                    "dns.ttl_policy.stale_ttl must be >= min_ttl".into(),
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_negative_cache(&self, nc: &NegativeCacheConfig) -> Result<()> {
+        if nc.max_negative_ttl > 0 && nc.max_negative_ttl < 1 {
+            return Err(ConfigError::InvalidValue(
+                "dns.negative_cache.max_negative_ttl must be >= 1 when set".into(),
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+}
 
         Ok(())
     }
