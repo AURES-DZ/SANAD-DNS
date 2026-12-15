@@ -6,6 +6,7 @@ use hickory_proto::rr::RecordType;
 use std::sync::Arc;
 use tracing::{debug, trace};
 
+use crate::access_control::{AccessControl, AccessDecision};
 use crate::context::QueryContext;
 use crate::QueryResult;
 use dns_cache::{DnsCache, DnsCacheKey};
@@ -16,6 +17,7 @@ use query_logger::QueryLogger;
 
 /// DNS Processing Pipeline
 pub struct Pipeline {
+    access_control: Arc<AccessControl>,
     filter_engine: Arc<FilterEngine>,
     cache: Arc<DnsCache>,
     resolver: Arc<DnsResolver>,
@@ -27,6 +29,7 @@ pub struct Pipeline {
 
 impl Pipeline {
     pub fn new(
+        access_control: Arc<AccessControl>,
         filter_engine: Arc<FilterEngine>,
         cache: Arc<DnsCache>,
         resolver: Arc<DnsResolver>,
@@ -34,6 +37,7 @@ impl Pipeline {
         policy_engine: Arc<PolicyEngine>,
     ) -> Self {
         Self {
+            access_control,
             filter_engine,
             cache,
             resolver,
@@ -50,6 +54,24 @@ impl Pipeline {
         policy: ClientPolicy,
     ) -> Result<QueryResult> {
         trace!("Pipeline start for query ID {}", request.metadata.id);
+
+        // Step 0: Access Control (fail-closed) - Check before any processing
+        let access_decision = self.access_control.check(&context);
+        if access_decision == AccessDecision::Deny {
+            debug!("Query denied by access control: ID {} from {}", request.metadata.id, context.client_addr);
+            let mut response = Message::new(
+                request.metadata.id,
+                MessageType::Response,
+                OpCode::Query,
+            );
+            response.metadata.response_code = ResponseCode::Refused;
+            response.metadata.recursion_desired = request.metadata.recursion_desired;
+            response.metadata.recursion_available = true;
+            for question in &request.queries {
+                response.add_query(question.clone());
+            }
+            return Ok(QueryResult::Blocked(response));
+        }
 
         // Step 1: Check cache first (for performance)
         if policy.enable_cache {
