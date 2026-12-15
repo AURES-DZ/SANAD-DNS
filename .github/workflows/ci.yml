@@ -2,7 +2,7 @@ name: CI
 
 # Build fix: crash on launch - lazy native load, no auto-start
 
-on:
+events:
   push:
     branches: [main]
   pull_request:
@@ -60,7 +60,20 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Run Clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: |
+          cargo clippy --all-targets --all-features -- -D warnings 2>&1 | tee clippy.log; exit ${PIPESTATUS[0]}
+        continue-on-error: false
+      - name: Summarize Clippy output
+        if: always()
+        run: |
+          if [ -f clippy.log ]; then
+            tail -200 clippy.log
+            echo "---" >> "$GITHUB_STEP_SUMMARY"
+            echo "## Clippy Output (last 200 lines)" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            tail -200 clippy.log >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Build (release)
         run: cargo build --verbose --target ${{ matrix.target }} --release
@@ -159,7 +172,20 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Run Clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: |
+          cargo clippy --all-targets --all-features -- -D warnings 2>&1 | tee clippy.log; exit ${PIPESTATUS[0]}
+        continue-on-error: false
+      - name: Summarize Clippy output
+        if: always()
+        run: |
+          if [ -f clippy.log ]; then
+            tail -200 clippy.log
+            echo "---" >> "$GITHUB_STEP_SUMMARY"
+            echo "## Clippy Output (last 200 lines)" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            tail -200 clippy.log >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   # ============================================================
   # Documentation
@@ -184,7 +210,20 @@ jobs:
           key: ${{ runner.os }}-cargo-docs-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Build documentation
-        run: cargo doc --no-deps --document-private-items --workspace
+        run: |
+          cargo doc --no-deps --document-private-items --workspace 2>&1 | tee doc.log; exit ${PIPESTATUS[0]}
+        continue-on-error: false
+      - name: Summarize Documentation output
+        if: always()
+        run: |
+          if [ -f doc.log ]; then
+            tail -200 doc.log
+            echo "---" >> "$GITHUB_STEP_SUMMARY"
+            echo "## Documentation Build Output (last 200 lines)" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            tail -200 doc.log >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Deploy to GitHub Pages
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
