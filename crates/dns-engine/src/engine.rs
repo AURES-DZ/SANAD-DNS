@@ -66,21 +66,25 @@ impl DnsEngine {
         }
         let filter_engine = Arc::new(FilterEngine::new(filter_index));
 
-        // Initialize cache with TTL policy and negative cache config from config
-        let cfg = config.read();
-        let max_entries = (cfg.dns.cache_size_mb as usize * 1024 * 1024 / 1000).max(10000);
-        let ttl_policy = if let Some(ref ttl_config) = cfg.dns.ttl_policy {
-            dns_cache::TtlPolicy::from_config(ttl_config)
-        } else {
-            dns_cache::TtlPolicy::default()
+        // Initialize cache with TTL policy and negative cache config from config.
+        // The read guard is scoped to this block so it is dropped before
+        // `config` is moved into the struct below.
+        let cache = {
+            let cfg = config.read();
+            let max_entries = (cfg.dns.cache_size_mb as usize * 1024 * 1024 / 1000).max(10000);
+            let ttl_policy = if let Some(ref ttl_config) = cfg.dns.ttl_policy {
+                dns_cache::TtlPolicy::from_config(ttl_config)
+            } else {
+                dns_cache::TtlPolicy::default()
+            };
+            let negative_cache_config = cfg.dns.negative_cache.clone().unwrap_or_default();
+            Arc::new(DnsCache::with_negative_cache_config(
+                max_entries,
+                16,
+                ttl_policy,
+                negative_cache_config,
+            ))
         };
-        let negative_cache_config = cfg.dns.negative_cache.clone().unwrap_or_default();
-        let cache = Arc::new(DnsCache::with_negative_cache_config(
-            max_entries,
-            16,
-            ttl_policy,
-            negative_cache_config,
-        ));
 
         // Initialize resolver
         let resolver_config = Self::build_resolver_config(&config, cache.clone());
@@ -435,23 +439,14 @@ impl DnsEngine {
     }
 
     pub async fn reload_config(&self, config: SanadConfig) -> Result<()> {
-        // Extract cache config before moving
-        let ttl_policy = if let Some(ref ttl_config) = config.dns.ttl_policy {
-            dns_cache::TtlPolicy::from_config(ttl_config)
-        } else {
-            dns_cache::TtlPolicy::default()
-        };
         // Update config
         *self.config.write() = config.clone();
 
-        // Update cache TTL policy. The negative-cache ceiling cannot be
-        // changed at runtime without recreating the cache, so it is not
-        // applied here. The cache Arc is usually shared with the pipeline,
-        // so Arc::get_mut may return None; log and skip instead of panicking.
-        match Arc::get_mut(&mut self.cache) {
-            Some(cache) => cache.set_ttl_policy(ttl_policy),
-            None => warn!("cache Arc is shared; TTL policy reload skipped (config stored)"),
-        }
+        // Honest deferred behavior: the cache TTL policy and negative-cache
+        // ceiling are not applied at runtime. The cache Arc is shared with
+        // the pipeline and this method only has &self, so the live cache
+        // cannot be mutated here; the new values take effect on restart.
+        warn!("TTL policy reload deferred: applies on restart (config stored)");
 
         // Update policy engine
         self.policy_engine.reload(config.clone());
