@@ -483,7 +483,7 @@ impl DiagnosticAnalyzer {
                         &format!("Upstream {} marked as unhealthy", upstream.name),
                         "Queries will not be sent to this upstream",
                     )
-                    .source_location(SourceLocation::new("crates/dns-resolver/src/health.rs").with_symbol("HealthChecker::check"))
+                    .source_location(SourceLocation::new("crates/dns-protocol/src/upstream.rs").with_symbol("UpstreamClient::record_failure"))
                     .recommended_investigation("Investigate why health check fails. Check connectivity, TLS certificates, and upstream status.")
                     .build();
                     findings.push(finding);
