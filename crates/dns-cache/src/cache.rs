@@ -497,8 +497,10 @@ impl DnsCache {
                 break;
             };
 
-            if let Some(removed_entry) = self.negative_cache.remove(&key) {
-                let weight = negative_entry_weight(&key, &removed_entry);
+            // DashMap::remove returns Option<(key, value)> (unlike insert,
+            // which returns Option<value> only).
+            if let Some((removed_key, removed_entry)) = self.negative_cache.remove(&key) {
+                let weight = negative_entry_weight(&removed_key, &removed_entry);
                 atomic_sub_saturating(&self.negative_bytes, weight);
                 self.stats
                     .negative_evictions
@@ -603,8 +605,8 @@ impl DnsCache {
             } else {
                 // Expired (or TTL=0) negative entry - remove it. Negative
                 // entries are never served stale.
-                if let Some(removed_entry) = self.negative_cache.remove(key) {
-                    let weight = negative_entry_weight(key, &removed_entry);
+                if let Some((removed_key, removed_entry)) = self.negative_cache.remove(key) {
+                    let weight = negative_entry_weight(&removed_key, &removed_entry);
                     atomic_sub_saturating(&self.negative_bytes, weight);
                 }
             }
@@ -704,13 +706,14 @@ impl DnsCache {
         let shard = &self.shards[shard_idx];
 
         let removed_positive = shard.cache.remove(key).is_some();
-        let removed_negative = if let Some(removed_entry) = self.negative_cache.remove(key) {
-            let weight = negative_entry_weight(key, &removed_entry);
-            atomic_sub_saturating(&self.negative_bytes, weight);
-            true
-        } else {
-            false
-        };
+        let removed_negative =
+            if let Some((removed_key, removed_entry)) = self.negative_cache.remove(key) {
+                let weight = negative_entry_weight(&removed_key, &removed_entry);
+                atomic_sub_saturating(&self.negative_bytes, weight);
+                true
+            } else {
+                false
+            };
         removed_positive || removed_negative
     }
 
