@@ -113,7 +113,10 @@ async fn main() -> Result<()> {
             .tls_config
             .as_ref()
             .context("DoH is enabled but tls_config is missing (required for DoH)")?;
-        let doh_tls_config_arc = build_server_config_rustls(doh_tls)
+        // DoH terminates TLS with tokio-rustls (like DoT): the workspace
+        // rustls 0.23 config cannot drive tokio_rustls::TlsAcceptor, which
+        // carries rustls 0.21 (see tls_config.rs).
+        let doh_tls_config_arc = build_server_config_tokio(doh_tls)
             .context("Failed to build DoH TLS config from certificates")?;
 
         let doh_config = DohServerConfig {
@@ -122,7 +125,7 @@ async fn main() -> Result<()> {
             max_body_size: 65536,
             request_timeout: Duration::from_secs(10),
             enable_json: true,
-            tls_config: Some((*doh_tls_config_arc).clone()),
+            tls_config: Some(doh_tls_config_arc),
         };
         let doh_handler = engine.clone() as Arc<dyn dns_protocol::RequestHandler>;
         server_manager.add_server(Box::new(DohServer::new(doh_config, doh_handler)));

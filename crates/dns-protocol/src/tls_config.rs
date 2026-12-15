@@ -2,8 +2,8 @@
 //!
 //! Converts config-engine TlsConfig to rustls ServerConfig for encrypted DNS protocols.
 //! Provides two builders:
-//! - build_server_config_tokio: returns tokio_rustls::rustls::ServerConfig (v0.21) for DoT
-//! - build_server_config_rustls: returns workspace rustls::ServerConfig (v0.23) for DoH and DoQ
+//! - build_server_config_tokio: returns tokio_rustls::rustls::ServerConfig (v0.21) for DoT and DoH
+//! - build_server_config_rustls: returns workspace rustls::ServerConfig (v0.23) for DoQ
 
 use anyhow::{Context, Result};
 use std::fs;
@@ -12,7 +12,7 @@ use std::sync::Arc;
 use config_engine::config::TlsConfig;
 
 /// Build a tokio_rustls::rustls ServerConfig from config-engine TlsConfig
-/// Returns tokio_rustls::rustls::ServerConfig (version 0.21) for use with tokio_rustls::TlsAcceptor (DoT)
+/// Returns tokio_rustls::rustls::ServerConfig (version 0.21) for use with tokio_rustls::TlsAcceptor (DoT and DoH)
 pub fn build_server_config_tokio(
     tls_config: &TlsConfig,
 ) -> Result<Arc<tokio_rustls::rustls::ServerConfig>> {
@@ -64,7 +64,7 @@ pub fn build_server_config_tokio(
 }
 
 /// Build a workspace rustls ServerConfig from config-engine TlsConfig
-/// Returns rustls::ServerConfig (version 0.23) for use with DoH (hyper) and DoQ (quinn)
+/// Returns rustls::ServerConfig (version 0.23) for use with DoQ (quinn)
 pub fn build_server_config_rustls(tls_config: &TlsConfig) -> Result<Arc<rustls::ServerConfig>> {
     if !tls_config.enabled {
         return Err(anyhow::anyhow!("TLS is not enabled in config"));
