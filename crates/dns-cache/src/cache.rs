@@ -365,11 +365,21 @@ fn negative_entry_weight(key: &DnsCacheKey, entry: &DnsCacheEntry) -> u64 {
 }
 
 fn atomic_sub_saturating(counter: &AtomicU64, value: u64) {
-    let _ = counter.fetch_update(
-        std::sync::atomic::Ordering::Relaxed,
-        std::sync::atomic::Ordering::Relaxed,
-        |current| Some(current.saturating_sub(value)),
-    );
+    // Manual CAS loop (fetch_update is deprecated/renamed in newer
+    // toolchains; compare_exchange_weak is stable everywhere).
+    let mut current = counter.load(std::sync::atomic::Ordering::Relaxed);
+    loop {
+        let next = current.saturating_sub(value);
+        match counter.compare_exchange_weak(
+            current,
+            next,
+            std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,
+        ) {
+            Ok(_) => break,
+            Err(actual) => current = actual,
+        }
+    }
 }
 
 /// Result of a [`DnsCache::lookup`]: the single source of truth for the
@@ -487,8 +497,8 @@ impl DnsCache {
                 break;
             };
 
-            if let Some((removed_key, removed_entry)) = self.negative_cache.remove(&key) {
-                let weight = negative_entry_weight(&removed_key, &removed_entry);
+            if let Some(removed_entry) = self.negative_cache.remove(&key) {
+                let weight = negative_entry_weight(&key, &removed_entry);
                 atomic_sub_saturating(&self.negative_bytes, weight);
                 self.stats
                     .negative_evictions
@@ -593,8 +603,8 @@ impl DnsCache {
             } else {
                 // Expired (or TTL=0) negative entry - remove it. Negative
                 // entries are never served stale.
-                if let Some((removed_key, removed_entry)) = self.negative_cache.remove(key) {
-                    let weight = negative_entry_weight(&removed_key, &removed_entry);
+                if let Some(removed_entry) = self.negative_cache.remove(key) {
+                    let weight = negative_entry_weight(key, &removed_entry);
                     atomic_sub_saturating(&self.negative_bytes, weight);
                 }
             }
@@ -604,7 +614,9 @@ impl DnsCache {
         // ref is dropped before any remove() below.
         let shard_idx = self.shard_index(key);
         let shard = &self.shards[shard_idx];
-        let cloned = shard.cache.get(key).cloned();
+        // QuickCache::get already returns an owned clone and releases its
+        // lock before returning, so the shard ref is gone before remove().
+        let cloned = shard.cache.get(key);
 
         if let Some(entry) = cloned {
             if entry.effective_ttl(&self.ttl_policy) > 0 && !entry.is_expired(&self.ttl_policy) {
@@ -657,10 +669,10 @@ impl DnsCache {
         if entry.is_negative {
             let weight = negative_entry_weight(&key, &entry);
             let replaced = self.negative_cache.insert(key.clone(), entry);
-            if let Some((old_key, old_entry)) = replaced {
+            if let Some(old_entry) = replaced {
                 atomic_sub_saturating(
                     &self.negative_bytes,
-                    negative_entry_weight(&old_key, &old_entry),
+                    negative_entry_weight(&key, &old_entry),
                 );
             }
             self.negative_bytes
@@ -692,14 +704,13 @@ impl DnsCache {
         let shard = &self.shards[shard_idx];
 
         let removed_positive = shard.cache.remove(key).is_some();
-        let removed_negative =
-            if let Some((removed_key, removed_entry)) = self.negative_cache.remove(key) {
-                let weight = negative_entry_weight(&removed_key, &removed_entry);
-                atomic_sub_saturating(&self.negative_bytes, weight);
-                true
-            } else {
-                false
-            };
+        let removed_negative = if let Some(removed_entry) = self.negative_cache.remove(key) {
+            let weight = negative_entry_weight(key, &removed_entry);
+            atomic_sub_saturating(&self.negative_bytes, weight);
+            true
+        } else {
+            false
+        };
         removed_positive || removed_negative
     }
 

@@ -586,7 +586,7 @@ mod tests {
         policy.stale_ttl = Some(999_999_999);
         assert_eq!(
             policy.max_stale_age(),
-            Some(Duration::from_secs(MAX_STALE_HARD_CAP_SECS))
+            Some(Duration::from_secs(u64::from(MAX_STALE_HARD_CAP_SECS)))
         );
 
         policy.stale_ttl = Some(100);
