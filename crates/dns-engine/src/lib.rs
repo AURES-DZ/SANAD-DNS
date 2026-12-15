@@ -1,16 +1,19 @@
 //! SANAD-DNS Core DNS Engine
 //!
 //! Orchestrates the full DNS resolution pipeline:
-//! 1. Request filtering (blocklists, parental control, safe search)
-//! 2. Cache lookup (with serve-stale support)
-//! 3. Policy evaluation (client-specific rules)
-//! 4. Upstream resolution (with DNSSEC)
-//! 5. Response caching and logging
+//! 1. Access control (fail-closed client allow/deny lists)
+//! 2. Request filtering (blocklists, parental control, safe search)
+//! 3. Cache lookup (with serve-stale support)
+//! 4. Policy evaluation (client-specific rules)
+//! 5. Upstream resolution (with DNSSEC)
+//! 6. Response caching and logging
 
+pub mod access_control;
 pub mod context;
 pub mod engine;
 pub mod pipeline;
 
+pub use access_control::{AccessControl, AccessDecision, build_access_control};
 pub use dns_protocol::DnsProtocol;
 
 use anyhow::Result;
@@ -27,9 +30,8 @@ use filter_index::FilterEngine;
 use policy_engine::PolicyEngine;
 use query_logger::QueryLogger;
 
-use diagnostic_engine::collector::DnsEngineMetrics;
 #[cfg(feature = "diagnostics")]
-use diagnostic_engine::{DiagnosticConfig, DiagnosticEngine};
+use diagnostic_engine::{collector::DnsEngineMetrics, DiagnosticConfig, DiagnosticEngine};
 
 /// Main DNS Engine that coordinates all components
 pub struct SanadDnsEngine {
