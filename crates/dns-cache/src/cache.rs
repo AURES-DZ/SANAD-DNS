@@ -5,14 +5,12 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use dashmap::DashMap;
-use hickory_proto::rr::rdata::{A, AAAA, CNAME, MX, NS, NULL, PTR, SOA, TXT};
 use hickory_proto::rr::{Name, RData, Record, RecordType};
-use hickory_proto::serialize::binary::{BinDecodable, BinDecoder, BinEncodable, BinEncoder};
+use hickory_proto::serialize::binary::{BinDecoder, BinEncodable, BinEncoder, Restrict};
 use quick_cache::sync::Cache as QuickCache;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
@@ -154,10 +152,10 @@ impl DnsCacheEntry {
 
         self.records
             .iter()
-            .map(|cr| {
-                let mut record = cr.to_record();
+            .filter_map(|cr| {
+                let mut record = cr.to_record()?;
                 record.ttl = remaining_ttl;
-                record
+                Some(record)
             })
             .collect()
     }
@@ -192,114 +190,29 @@ impl From<Record> for CachedRecord {
 }
 
 impl CachedRecord {
-    fn to_record(&self) -> Record {
-        // Decode RData from wire format
+    /// Decode the stored wire-format RDATA back into a `Record`.
+    ///
+    /// Decoding is delegated to hickory-proto 0.26.4's generic
+    /// `RData::read(decoder, record_type, length)`, which parses every
+    /// supported record type (including SVCB, HTTPS, SRV, CAA, TLSA, ...)
+    /// and, for type codes hickory does not support, internally falls back
+    /// to `RData::Unknown { code, rdata: NULL(anything) }` — preserving both
+    /// the numeric type code and the raw RDATA bytes. This replaces the
+    /// previous hand-written decoder that silently rewrote every type other
+    /// than A/AAAA/CNAME/TXT/NS/MX/SOA/PTR as an (often empty) `RData::NULL`,
+    /// corrupting e.g. SVCB/HTTPS records on cache retrieval.
+    ///
+    /// Returns `None` only when the stored bytes cannot be decoded at all
+    /// (corrupt/truncated bytes, or meta-types such as ANY/AXFR/IXFR that
+    /// `RData::read` rejects). Callers skip such records instead of serving
+    /// a fabricated NULL record with the wrong type.
+    fn to_record(&self) -> Option<Record> {
         let name: Name = self.name.parse().unwrap_or_else(|_| Name::root());
         let mut decoder = BinDecoder::new(&self.rdata);
         let record_type = RecordType::from(self.record_type);
-        let rdata = match record_type {
-            RecordType::A => {
-                let addr_bytes: [u8; 4] = decoder
-                    .read_vec(4)
-                    .ok()
-                    .map(|r| r.unverified())
-                    .unwrap_or_default()
-                    .try_into()
-                    .unwrap_or([0, 0, 0, 0]);
-                RData::A(A(Ipv4Addr::from(addr_bytes)))
-            }
-            RecordType::AAAA => {
-                let addr_bytes: [u8; 16] = decoder
-                    .read_vec(16)
-                    .ok()
-                    .map(|r| r.unverified())
-                    .unwrap_or_default()
-                    .try_into()
-                    .unwrap_or([0; 16]);
-                RData::AAAA(AAAA(Ipv6Addr::from(addr_bytes)))
-            }
-            RecordType::CNAME => {
-                let cname_name = Name::read(&mut decoder).unwrap_or_else(|_| Name::root());
-                RData::CNAME(CNAME(cname_name))
-            }
-            RecordType::TXT => {
-                let mut txt_chunks: Vec<String> = Vec::new();
-                while decoder.index() < decoder.len() {
-                    let len = decoder
-                        .read_u8()
-                        .ok()
-                        .map(|r| r.unverified() as usize)
-                        .unwrap_or(0);
-                    if len == 0 {
-                        break;
-                    }
-                    let chunk_bytes: Vec<u8> = decoder
-                        .read_vec(len)
-                        .ok()
-                        .map(|r| r.unverified())
-                        .unwrap_or_default();
-                    if let Ok(chunk_str) = std::str::from_utf8(&chunk_bytes) {
-                        txt_chunks.push(chunk_str.to_string());
-                    }
-                }
-                match TXT::try_new(
-                    txt_chunks
-                        .into_iter()
-                        .map(|s| s.into_bytes().into_boxed_slice()),
-                ) {
-                    Ok(txt) => RData::TXT(txt),
-                    Err(_) => RData::NULL(NULL::with(vec![])),
-                }
-            }
-            RecordType::NS => {
-                let ns_name = Name::read(&mut decoder).unwrap_or_else(|_| Name::root());
-                RData::NS(NS(ns_name))
-            }
-            RecordType::MX => {
-                let pref = decoder.read_u16().ok().map(|r| r.unverified()).unwrap_or(0);
-                let exch = Name::read(&mut decoder).unwrap_or_else(|_| Name::root());
-                RData::MX(MX::new(pref, exch))
-            }
-            RecordType::SOA => {
-                let mname = Name::read(&mut decoder).unwrap_or_else(|_| Name::root());
-                let rname = Name::read(&mut decoder).unwrap_or_else(|_| Name::root());
-                let serial = decoder.read_u32().ok().map(|r| r.unverified()).unwrap_or(0);
-                let refresh = decoder
-                    .read_u32()
-                    .ok()
-                    .map(|r| r.unverified() as i32)
-                    .unwrap_or(0);
-                let retry = decoder
-                    .read_u32()
-                    .ok()
-                    .map(|r| r.unverified() as i32)
-                    .unwrap_or(0);
-                let expire = decoder
-                    .read_u32()
-                    .ok()
-                    .map(|r| r.unverified() as i32)
-                    .unwrap_or(0);
-                let minimum = decoder.read_u32().ok().map(|r| r.unverified()).unwrap_or(0);
-                RData::SOA(SOA::new(
-                    mname, rname, serial, refresh, retry, expire, minimum,
-                ))
-            }
-            RecordType::PTR => {
-                let ptr_name = Name::read(&mut decoder).unwrap_or_else(|_| Name::root());
-                RData::PTR(PTR(ptr_name))
-            }
-            _ => {
-                let remaining = decoder.len() - decoder.index();
-                let null_data: Vec<u8> = decoder
-                    .read_vec(remaining)
-                    .ok()
-                    .map(|r| r.unverified())
-                    .unwrap_or_default();
-                RData::NULL(NULL::with(null_data))
-            }
-        };
-
-        Record::from_rdata(name, self.ttl, rdata)
+        let rdata_len = u16::try_from(self.rdata.len()).unwrap_or(u16::MAX);
+        let rdata = RData::read(&mut decoder, record_type, Restrict::new(rdata_len)).ok()?;
+        Some(Record::from_rdata(name, self.ttl, rdata))
     }
 }
 
@@ -593,6 +506,7 @@ pub struct CacheSizeInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hickory_proto::rr::rdata::A;
     use hickory_proto::rr::RecordType;
     use std::net::Ipv4Addr;
 
@@ -805,7 +719,7 @@ mod tests {
         let cached = CachedRecord::from(record.clone());
 
         // Convert back
-        let decoded = cached.to_record();
+        let decoded = cached.to_record().expect("A record must decode");
 
         // Name should preserve trailing dot for absolute names
         assert_eq!(decoded.name.to_string(), "example.com.");
@@ -816,6 +730,214 @@ mod tests {
             assert_eq!(ip.to_string(), "192.0.2.1");
         } else {
             panic!("Expected A record");
+        }
+    }
+
+    #[test]
+    fn test_cached_record_svcb_roundtrip() {
+        use hickory_proto::rr::rdata::{SvcParamKey, SvcParamValue, SVCB};
+
+        let svcb = SVCB::new(
+            1,
+            "svc.example.com.".parse().unwrap(),
+            vec![(SvcParamKey::Port, SvcParamValue::Port(8443))],
+        );
+        let record = Record::from_rdata(
+            "example.com.".parse().unwrap(),
+            3600,
+            RData::SVCB(svcb.clone()),
+        );
+
+        let cached = CachedRecord::from(record);
+        let decoded = cached.to_record().expect("SVCB record must decode");
+
+        assert_eq!(decoded.record_type(), RecordType::SVCB);
+        assert_eq!(decoded.data, RData::SVCB(svcb));
+    }
+
+    #[test]
+    fn test_cached_record_https_roundtrip() {
+        use hickory_proto::rr::rdata::{HTTPS, SVCB};
+
+        let https = HTTPS(SVCB::new(
+            1,
+            "svc.example.com.".parse().unwrap(),
+            Vec::new(),
+        ));
+        let record = Record::from_rdata(
+            "example.com.".parse().unwrap(),
+            3600,
+            RData::HTTPS(https.clone()),
+        );
+
+        let cached = CachedRecord::from(record);
+        let decoded = cached.to_record().expect("HTTPS record must decode");
+
+        assert_eq!(decoded.record_type(), RecordType::HTTPS);
+        assert_eq!(decoded.data, RData::HTTPS(https));
+    }
+
+    #[test]
+    fn test_cached_record_srv_roundtrip() {
+        use hickory_proto::rr::rdata::SRV;
+
+        let srv = SRV::new(10, 5, 5060, "sip.example.com.".parse().unwrap());
+        let record = Record::from_rdata(
+            "_sip._tcp.example.com.".parse().unwrap(),
+            3600,
+            RData::SRV(srv.clone()),
+        );
+
+        let cached = CachedRecord::from(record);
+        let decoded = cached.to_record().expect("SRV record must decode");
+
+        assert_eq!(decoded.record_type(), RecordType::SRV);
+        assert_eq!(decoded.data, RData::SRV(srv));
+    }
+
+    #[test]
+    fn test_cached_record_unknown_type_roundtrip() {
+        // Synthetic private-use type code (65280) with opaque RDATA bytes:
+        // hickory-proto 0.26.4 represents unsupported codes as
+        // `RData::Unknown { code, rdata: NULL(anything) }`, and the cache
+        // must preserve both the code and the bytes verbatim.
+        let raw = vec![0xDE_u8, 0xAD, 0xBE, 0xEF, 0x00, 0x01];
+        let cached = CachedRecord {
+            name: "example.com.".to_string(),
+            record_type: 65280,
+            record_class: 1,
+            ttl: 3600,
+            rdata: raw.clone(),
+        };
+
+        let decoded = cached.to_record().expect("unknown type must decode");
+
+        assert_eq!(decoded.record_type(), RecordType::Unknown(65280));
+        match &decoded.data {
+            RData::Unknown { code, rdata } => {
+                assert_eq!(*code, RecordType::Unknown(65280));
+                assert_eq!(rdata.anything, raw);
+            }
+            other => panic!("Expected RData::Unknown, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_cached_record_undecodable_skipped_not_null() {
+        // Truncated A RDATA (2 of 4 bytes) and the ANY meta-type must be
+        // skipped explicitly, never served as a fabricated NULL record.
+        let cache = DnsCache::default();
+        let key = DnsCacheKey::simple("example.com", RecordType::A);
+        let entry = DnsCacheEntry {
+            records: vec![
+                CachedRecord {
+                    name: "example.com.".to_string(),
+                    record_type: u16::from(RecordType::A),
+                    record_class: 1,
+                    ttl: 3600,
+                    rdata: vec![0xC0, 0x00],
+                },
+                CachedRecord {
+                    name: "example.com.".to_string(),
+                    record_type: u16::from(RecordType::ANY),
+                    record_class: 1,
+                    ttl: 3600,
+                    rdata: vec![0x01, 0x02],
+                },
+                CachedRecord::from(Record::from_rdata(
+                    "example.com.".parse().unwrap(),
+                    3600,
+                    RData::A(A(Ipv4Addr::new(192, 0, 2, 1))),
+                )),
+            ],
+            original_ttl: 3600,
+            cached_at: SystemTime::now(),
+            dnssec_validated: false,
+            is_negative: false,
+            rcode: None,
+        };
+        cache.insert(key.clone(), entry);
+
+        let served = cache.get(&key).expect("cache entry must hit");
+        let records = served.records_with_ttl(cache.ttl_policy());
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].record_type(), RecordType::A);
+        assert_eq!(records[0].data, RData::A(A(Ipv4Addr::new(192, 0, 2, 1))));
+    }
+
+    #[test]
+    fn test_cache_full_cycle_svcb_https_unknown_and_a() {
+        use hickory_proto::rr::rdata::{HTTPS, SVCB};
+
+        let cache = DnsCache::default();
+        let key = DnsCacheKey::simple("example.com", RecordType::SVCB);
+
+        let svcb_record = Record::from_rdata(
+            "example.com.".parse().unwrap(),
+            3600,
+            RData::SVCB(SVCB::new(
+                1,
+                "svc.example.com.".parse().unwrap(),
+                Vec::new(),
+            )),
+        );
+        let https_record = Record::from_rdata(
+            "example.com.".parse().unwrap(),
+            3600,
+            RData::HTTPS(HTTPS(SVCB::new(
+                1,
+                "svc.example.com.".parse().unwrap(),
+                Vec::new(),
+            ))),
+        );
+        let a_record = Record::from_rdata(
+            "example.com.".parse().unwrap(),
+            3600,
+            RData::A(A(Ipv4Addr::new(192, 0, 2, 1))),
+        );
+        let unknown_cached = CachedRecord {
+            name: "example.com.".to_string(),
+            record_type: 65280,
+            record_class: 1,
+            ttl: 3600,
+            rdata: vec![0x10, 0x20, 0x30],
+        };
+
+        // Build the entry directly so the synthetic unknown-type record
+        // (not constructible via `Record` without `RData::Unknown`) is
+        // included alongside the SVCB/HTTPS/A records.
+        let entry = DnsCacheEntry {
+            records: vec![
+                CachedRecord::from(svcb_record.clone()),
+                CachedRecord::from(https_record.clone()),
+                CachedRecord::from(a_record.clone()),
+                unknown_cached,
+            ],
+            original_ttl: 3600,
+            cached_at: SystemTime::now(),
+            dnssec_validated: false,
+            is_negative: false,
+            rcode: None,
+        };
+        cache.insert(key.clone(), entry);
+
+        let served = cache.get(&key).expect("cache entry must hit");
+        let records = served.records_with_ttl(cache.ttl_policy());
+        assert_eq!(records.len(), 4);
+
+        assert_eq!(records[0].record_type(), RecordType::SVCB);
+        assert_eq!(records[0].data, svcb_record.data);
+        assert_eq!(records[1].record_type(), RecordType::HTTPS);
+        assert_eq!(records[1].data, https_record.data);
+        assert_eq!(records[2].record_type(), RecordType::A);
+        assert_eq!(records[2].data, a_record.data);
+        assert_eq!(records[3].record_type(), RecordType::Unknown(65280));
+        match &records[3].data {
+            RData::Unknown { code, rdata } => {
+                assert_eq!(*code, RecordType::Unknown(65280));
+                assert_eq!(rdata.anything, vec![0x10, 0x20, 0x30]);
+            }
+            other => panic!("Expected RData::Unknown, got {other:?}"),
         }
     }
 }
