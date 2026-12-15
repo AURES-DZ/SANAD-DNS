@@ -2,55 +2,29 @@
 <PreferenceScreen xmlns:app="http://schemas.android.com/apk/res-auto">
 
     <PreferenceCategory app:title="@string/general_settings">
+
         <SwitchPreferenceCompat
             app:key="auto_start"
             app:title="@string/auto_start"
             app:summary="@string/auto_start_summary"
             app:defaultValue="true" />
-        
+
         <SwitchPreferenceCompat
-            app:key="foreground_service"
-            app:title="@string/foreground_service"
-            app:summary="@string/foreground_service_summary"
+            app:key="filtering_enabled"
+            app:title="@string/blocking_enabled"
+            app:summary="@string/filtering_enabled_summary"
             app:defaultValue="true" />
-        
-        <EditTextPreference
-            app:key="config_path"
-            app:title="@string/config_path"
-            app:summary="@string/config_path_summary"
-            app:defaultValue="sanad.yaml"
-            app:dialogTitle="@string/config_path" />
-        
-        <ListPreference
-            app:key="log_level"
-            app:title="@string/log_level"
-            app:defaultValue="info"
-            app:entries="@array/log_level_entries"
-            app:entryValues="@array/log_level_values" />
+
     </PreferenceCategory>
 
     <PreferenceCategory app:title="@string/advanced_settings">
-        <Preference
-            app:key="export_config"
-            app:title="@string/export_config"
-            app:summary="Export current configuration to file" />
-        
-        <Preference
-            app:key="import_config"
-            app:title="@string/import_config"
-            app:summary="Import configuration from file" />
-        
-        <Preference
-            app:key="reset_defaults"
-            app:title="@string/reset_defaults"
-            app:summary="Reset all settings to defaults" />
-    </PreferenceCategory>
 
-    <PreferenceCategory app:title="@string/about">
         <Preference
-            app:key="about"
-            app:title="@string/about"
-            app:summary="@string/about_description" />
+            app:key="engine_config_info"
+            app:title="@string/engine_config_title"
+            app:summary="@string/engine_config_summary"
+            app:selectable="false" />
+
     </PreferenceCategory>
 
 </PreferenceScreen>

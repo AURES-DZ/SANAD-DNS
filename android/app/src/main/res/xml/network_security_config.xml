@@ -1,23 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- Allow cleartext for local network (for local DNS/DoH) -->
+    <!-- This build talks to upstream DNS over plain UDP sockets, not HTTP, so
+         no cleartext host exception is needed. The previous file listed CIDR
+         blocks (192.168.0.0/16, …) as <domain> entries, which are not valid
+         hostnames; only real hosts are kept below. -->
     <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="true">10.0.0.1</domain>
         <domain includeSubdomains="true">localhost</domain>
         <domain includeSubdomains="true">127.0.0.1</domain>
-        <domain includeSubdomains="true">192.168.0.0/16</domain>
-        <domain includeSubdomains="true">10.0.0.0/8</domain>
-        <domain includeSubdomains="true">172.16.0.0/12</domain>
+        <domain includeSubdomains="true">10.0.0.1</domain>
     </domain-config>
-    
+
     <!-- Default config - secure connections only -->
     <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </base-config>
-    
-    <!-- Allow self-signed certs for local DoH/DoT testing (debug only) -->
+
+    <!-- Allow user certs for local testing in debug builds only -->
     <debug-overrides>
         <trust-anchors>
             <certificates src="system" />

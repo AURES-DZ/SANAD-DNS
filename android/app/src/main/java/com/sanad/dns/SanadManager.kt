@@ -1,47 +1,39 @@
 package com.sanad.dns
 
 import android.content.Context
-import android.content.SharedPreferences
 import android.util.Log
-import androidx.lifecycle.LifecycleObserver
-import androidx.lifecycle.OnLifecycleEvent
-import androidx.lifecycle.ProcessLifecycleOwner
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * SANAD-DNS Manager - High-level Kotlin API for SANAD-DNS
+ * SANAD-DNS Manager - high-level Kotlin API for the Rust engine loaded over JNI.
  *
- * Manages the DNS engine lifecycle, VPN integration, and provides
- * reactive APIs for UI integration.
+ * Responsibilities kept deliberately small and honest:
+ *  - start the engine with the *generated* config path from [AppConfig]
+ *    (`<filesDir>/sanad.yaml`); there is no bundled default config in Rust, so
+ *    passing a bare relative name used to make `initEngine` fail every time;
+ *  - expose stats / query log with the real serde field names ([SanadJson]);
+ *  - own the app's custom-rule store ([AppConfig]) instead of the JNI stubs.
+ *
+ * The engine itself is process-wide (Rust `static ENGINE_PTR`), so
+ * [SanadVpnService] is the single owner of start/stop; the UI only reads state.
  */
-class SanadManager(private val context: Context) : LifecycleObserver {
+class SanadManager(private val context: Context) {
 
     private val TAG = "SanadManager"
     private val sanadCore = SanadCore()
-    private val prefs: SharedPreferences = context.getSharedPreferences("sanad_prefs", Context.MODE_PRIVATE)
-    private val gson = Gson()
 
-    // Engine state
+    @Volatile
     private var isRunning = false
 
-    // Callbacks
     private val statsListeners = ConcurrentHashMap<OnStatsListener, Boolean>()
-    private val logListeners = ConcurrentHashMap<OnQueryLogListener, Boolean>()
-
-    // Background scope
     private val backgroundScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-
-    init {
-        ProcessLifecycleOwner.get().lifecycle.addObserver(this)
-    }
 
     companion object {
         @Volatile
@@ -54,24 +46,38 @@ class SanadManager(private val context: Context) : LifecycleObserver {
         }
     }
 
+    fun isRunning(): Boolean = isRunning
+
+    /** Absolute path of the generated engine config. */
+    fun configPath(): String = AppConfig.configFile(context).absolutePath
+
     /**
-     * Initialize and start the DNS engine
+     * Initialise and start the DNS engine.
+     *
+     * @param configPath absolute path; when null the app-generated config is
+     *   (re)written from the current settings and rules.
      */
-    suspend fun start(configPath: String = "sanad.yaml"): Boolean {
+    suspend fun start(configPath: String? = null): Boolean {
         return withContext(Dispatchers.IO) {
-            if (isRunning) {
-                Log.w(TAG, "Engine already running")
-                return@withContext true
+            if (isRunning) return@withContext true
+
+            val path = configPath ?: run {
+                val written = AppConfig.writeConfig(context)
+                if (written.isFailure) {
+                    Log.e(TAG, "Cannot write engine config before start: ${written.exceptionOrNull()?.message}")
+                    return@withContext false
+                }
+                written.getOrThrow()
             }
 
             try {
-                val success = sanadCore.init(context, configPath)
+                val success = sanadCore.init(context, path)
                 if (success) {
                     isRunning = true
-                    Log.i(TAG, "SANAD-DNS started successfully")
+                    Log.i(TAG, "SANAD-DNS engine started with config $path")
                     startStatsMonitoring()
                 } else {
-                    Log.e(TAG, "Failed to start SANAD-DNS (init returned false)")
+                    Log.e(TAG, "initEngine returned false for config $path (see logcat: SanadCore)")
                 }
                 success
             } catch (e: Throwable) {
@@ -81,12 +87,8 @@ class SanadManager(private val context: Context) : LifecycleObserver {
         }
     }
 
-    /**
-     * Stop the DNS engine
-     */
     fun stop() {
         if (!isRunning) return
-
         backgroundScope.launch {
             try {
                 sanadCore.shutdown()
@@ -94,13 +96,29 @@ class SanadManager(private val context: Context) : LifecycleObserver {
                 Log.e(TAG, "Exception shutting down engine", e)
             }
             isRunning = false
-            Log.i(TAG, "SANAD-DNS stopped")
+            Log.i(TAG, "SANAD-DNS engine stopped")
         }
     }
 
     /**
-     * Process DNS query (for VPN integration)
+     * Re-reads the generated config into the running engine.
+     *
+     * Honest limitation: `SanadDnsEngine::reload_config` only refreshes the
+     * policy engine and the query logger; upstreams, cache sizing and the
+     * filter index are built in `SanadDnsEngine::new` and need a restart.
+     * Callers must not claim "applied" for those.
      */
+    fun reloadConfig(): Boolean {
+        if (!isRunning) return false
+        return try {
+            sanadCore.reloadConfig(configPath())
+        } catch (e: Throwable) {
+            Log.e(TAG, "reloadConfig failed", e)
+            false
+        }
+    }
+
+    /** Process DNS query (for VPN integration). */
     suspend fun processQuery(queryBytes: ByteArray, clientIp: String, protocol: Int): ByteArray? {
         return withContext(Dispatchers.IO) {
             try {
@@ -113,16 +131,13 @@ class SanadManager(private val context: Context) : LifecycleObserver {
     }
 
     /**
-     * Blocking variant for the VPN packet loop (SanadVpnService), which already
-     * runs on a background IO thread and must not suspend per packet.
+     * Blocking variant for the VPN packet loop, which already runs on a
+     * background IO thread and must not suspend per packet.
      *
-     * Must only be called from a background thread: the JNI call blocks until
-     * the Rust engine answers (including any upstream query).
-     *
-     * Returns `null` when the native library is not loaded, the engine handle
-     * is 0, or JNI threw. Note the Rust JNI also returns an *empty* byte array
-     * on engine-not-ready / DNS parse / processing errors; callers must treat
-     * empty as failure (DnsPacketProcessor maps it to ENGINE_EMPTY_RESPONSE).
+     * Returns null when the native library is not loaded, the engine handle is
+     * 0, or JNI threw. The Rust JNI also returns an *empty* byte array on
+     * engine-not-ready / parse / processing errors; callers treat empty as
+     * failure (DnsPacketProcessor maps it to ENGINE_EMPTY_RESPONSE).
      */
     fun processQueryBlocking(queryBytes: ByteArray, clientIp: String, protocol: Int): ByteArray? {
         return try {
@@ -133,38 +148,14 @@ class SanadManager(private val context: Context) : LifecycleObserver {
         }
     }
 
-    /**
-     * Get engine statistics
-     */
-    suspend fun getStats(): EngineStats? {
-        return withContext(Dispatchers.IO) {
-            try {
-                val json = sanadCore.getStatsJson() ?: return@withContext null
-                gson.fromJson(json, EngineStats::class.java)
-            } catch (e: Throwable) {
-                Log.e(TAG, "Failed to parse stats", e)
-                null
-            }
-        }
-    }
+    suspend fun getStats(): EngineStats? = SanadJson.engineStats(sanadCore.getStatsJson())
+
+    suspend fun getCacheStats(): CacheStats? = SanadJson.cacheStats(sanadCore.getCacheStatsJson())
 
     /**
-     * Get cache statistics
-     */
-    suspend fun getCacheStats(): CacheStats? {
-        return withContext(Dispatchers.IO) {
-            try {
-                val json = sanadCore.getCacheStatsJson() ?: return@withContext null
-                gson.fromJson(json, CacheStats::class.java)
-            } catch (e: Throwable) {
-                Log.e(TAG, "Failed to parse cache stats", e)
-                null
-            }
-        }
-    }
-
-    /**
-     * Query log search
+     * Query log rows. Filters are passed as null when absent, because the
+     * native side treats a non-null empty string as an exact-match filter and
+     * would then return nothing.
      */
     suspend fun queryLog(
         limit: Int = 100,
@@ -172,101 +163,75 @@ class SanadManager(private val context: Context) : LifecycleObserver {
         clientIp: String? = null,
         domain: String? = null
     ): List<QueryLogEntry> {
-        return withContext(Dispatchers.IO) {
-            try {
-                val json = sanadCore.queryLog(limit, offset, clientIp.orEmpty(), domain.orEmpty()) ?: return@withContext emptyList()
-                val type = object : TypeToken<List<QueryLogEntry>>() {}.type
-                gson.fromJson(json, type) ?: emptyList()
-            } catch (e: Throwable) {
-                Log.e(TAG, "Failed to parse query log", e)
-                emptyList()
-            }
-        }
+        val normalized = clientIp?.takeIf { it.isNotBlank() }
+        val domainFilter = domain?.takeIf { it.isNotBlank() }
+        return SanadJson.queryLog(sanadCore.queryLog(limit, offset, normalized, domainFilter))
     }
 
-    /**
-     * Export query log as CSV
-     */
     suspend fun exportQueryLogCsv(limit: Int = 1000, offset: Int = 0): String? {
-        return withContext(Dispatchers.IO) {
-            try {
-                sanadCore.exportQueryLogCsv(limit, offset)
-            } catch (e: Throwable) {
-                Log.e(TAG, "Failed to export CSV", e)
-                null
-            }
+        return try {
+            sanadCore.exportQueryLogCsv(limit, offset)
+        } catch (e: Throwable) {
+            Log.e(TAG, "Failed to export CSV", e)
+            null
         }
     }
 
     /**
-     * Add custom filter rule
+     * Adds a custom rule to the app store and rewrites `sanad.yaml`.
+     *
+     * The rule is enforced when the engine is (re)created: `SanadDnsEngine::new`
+     * indexes `filtering.customRules`, while `reload_config` does not rebuild
+     * the filter index. The UI therefore states that a restart is required.
      */
     suspend fun addCustomRule(pattern: String, action: FilterAction, comment: String = ""): Boolean {
         return withContext(Dispatchers.IO) {
-            try {
-                sanadCore.addCustomRule(pattern, action.name, comment)
-            } catch (e: Throwable) {
-                Log.e(TAG, "Failed to add custom rule", e)
-                false
-            }
+            val line = when (action) {
+                FilterAction.ALLOW -> RuleSyntax.allowLine(pattern)
+                FilterAction.BLOCK, FilterAction.REDIRECT -> RuleSyntax.blockLine(pattern)
+            } ?: return@withContext false
+
+            AppConfig.addRule(context, RuleEntry(line, comment)) &&
+                AppConfig.writeConfig(context).isSuccess
         }
     }
 
-    /**
-     * Get custom rules
-     */
-    suspend fun getCustomRules(): List<CustomRule> {
-        return withContext(Dispatchers.IO) {
-            try {
-                val json = sanadCore.getCustomRulesJson() ?: return@withContext emptyList()
-                val type = object : TypeToken<List<CustomRule>>() {}.type
-                gson.fromJson(json, type) ?: emptyList()
-            } catch (e: Throwable) {
-                Log.e(TAG, "Failed to get custom rules", e)
-                emptyList()
-            }
-        }
+    fun getCustomRules(): List<CustomRule> = AppConfig.rules(context).map {
+        CustomRule(
+            pattern = it.line,
+            action = if (RuleSyntax.isAllow(it.line)) "ALLOW" else "BLOCK",
+            comment = it.comment
+        )
     }
 
-    /**
-     * Get filter lists
-     */
-    suspend fun getFilterLists(): List<FilterList> {
-        return withContext(Dispatchers.IO) {
-            try {
-                val json = sanadCore.getFilterListsJson() ?: return@withContext emptyList()
-                val type = object : TypeToken<List<FilterList>>() {}.type
-                gson.fromJson(json, type) ?: emptyList()
-            } catch (e: Throwable) {
-                Log.e(TAG, "Failed to get filter lists", e)
-                emptyList()
-            }
-        }
+    fun removeCustomRule(line: String) {
+        AppConfig.removeRule(context, line)
+        AppConfig.writeConfig(context)
     }
 
-    // Stats monitoring
+    /** Documented reason filter lists are not offered (engine ignores them). */
+    val filterListsUnsupportedReason: String =
+        "Filter lists are not implemented in this build. The engine only indexes " +
+            "filtering.customRules (crates/dns-engine/src/engine.rs) and ignores " +
+            "filtering.filterLists, and the JNI getFilterLists/updateFilterList calls " +
+            "are stubs. Add domains as custom rules instead."
+
     private fun startStatsMonitoring() {
         backgroundScope.launch {
             while (isRunning) {
                 try {
                     val stats = getStats()
                     val cacheStats = getCacheStats()
-                    stats?.let { s ->
-                        statsListeners.keys.forEach { it.onStatsUpdate(s) }
-                    }
-                    cacheStats?.let { cs ->
-                        statsListeners.keys.forEach { it.onCacheStatsUpdate(cs) }
-                    }
+                    stats?.let { value -> statsListeners.keys.forEach { it.onStatsUpdate(value) } }
+                    cacheStats?.let { value -> statsListeners.keys.forEach { it.onCacheStatsUpdate(value) } }
                 } catch (e: Throwable) {
                     Log.e(TAG, "Stats monitoring error", e)
                 }
-
-                kotlinx.coroutines.delay(5000) // 5 second interval
+                delay(5000)
             }
         }
     }
 
-    // Listener registration
     fun addStatsListener(listener: OnStatsListener) {
         statsListeners[listener] = true
     }
@@ -275,73 +240,19 @@ class SanadManager(private val context: Context) : LifecycleObserver {
         statsListeners.remove(listener)
     }
 
-    fun addLogListener(listener: OnQueryLogListener) {
-        logListeners[listener] = true
-    }
-
-    fun removeLogListener(listener: OnQueryLogListener) {
-        logListeners.remove(listener)
-    }
-
-    @OnLifecycleEvent(androidx.lifecycle.Lifecycle.Event.ON_DESTROY)
     fun onDestroy() {
-        stop()
-        ProcessLifecycleOwner.get().lifecycle.removeObserver(this)
         backgroundScope.cancel()
     }
 
-    // Interfaces
     interface OnStatsListener {
         fun onStatsUpdate(stats: EngineStats)
         fun onCacheStatsUpdate(stats: CacheStats)
     }
 
-    interface OnQueryLogListener {
-        fun onNewQuery(entry: QueryLogEntry)
-    }
-
-    // Data classes
-    data class EngineStats(
-        val totalQueries: Long = 0,
-        val blocked: Long = 0,
-        val allowed: Long = 0,
-        val cacheHits: Long = 0,
-        val cacheMisses: Long = 0,
-        val upstreamQueries: Long = 0,
-        val upstreamFailures: Long = 0,
-        val avgLatencyMs: Double = 0.0
-    )
-
-    data class CacheStats(
-        val size: Long = 0,
-        val maxSize: Long = 0,
-        val hitRate: Double = 0.0,
-        val hits: Long = 0,
-        val misses: Long = 0
-    )
-
-    data class QueryLogEntry(
-        val timestamp: Long = 0,
-        val clientIp: String = "",
-        val domain: String = "",
-        val queryType: String = "",
-        val responseCode: String = "",
-        val latencyMs: Long = 0,
-        val cached: Boolean = false,
-        val blocked: Boolean = false
-    )
-
     data class CustomRule(
         val pattern: String = "",
         val action: String = "",
         val comment: String = ""
-    )
-
-    data class FilterList(
-        val name: String = "",
-        val url: String = "",
-        val enabled: Boolean = false,
-        val rulesCount: Long = 0
     )
 
     enum class FilterAction {

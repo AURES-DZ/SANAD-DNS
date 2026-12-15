@@ -66,9 +66,14 @@ impl QueryLogStorage {
     }
 
     /// Open log file for current date
+    ///
+    /// The rotated name deliberately keeps the `.log` suffix
+    /// (`query.2026-12-15.log`): `query()` and `cleanup_old_files()` only
+    /// consider `*.log` / `*.json` files, so a name without the suffix wrote
+    /// rows that could never be read back and never expired.
     async fn open_log_file(&self) -> Result<tokio::fs::File> {
         let date = Utc::now().format("%Y-%m-%d").to_string();
-        let filename = format!("{}.{}", self.config.path.trim_end_matches(".log"), date);
+        let filename = format!("{}.{}.log", self.config.path.trim_end_matches(".log"), date);
 
         let file = fs::OpenOptions::new()
             .create(true)
@@ -278,8 +283,92 @@ impl QueryLogStorage {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use dns_protocol::DnsProtocol;
+    use hickory_proto::rr::RecordType;
+
     #[test]
     fn test_storage_creation() {
         // Just verify types compile
+    }
+
+    /// Regression test: the writer used to name its daily file
+    /// `query.<date>` (no `.log`), while `query()` and the retention cleanup
+    /// only look at `*.log` / `*.json`. Every written row was therefore
+    /// invisible to the app and never rotated away.
+    #[tokio::test]
+    async fn written_rows_are_readable_back() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("sanad-query-log-{}-{}", std::process::id(), unique));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let config = QueryLogConfig {
+            path: dir.join("query.log").to_string_lossy().to_string(),
+            retention_days: 7,
+            max_size_mb: 10,
+            ..QueryLogConfig::default()
+        };
+        let storage = QueryLogStorage::new(config).await.unwrap();
+
+        let entry = QueryLogEntry::new(
+            "10.0.0.2".to_string(),
+            "example.com".to_string(),
+            RecordType::A,
+            0,
+            3,
+            false,
+            true,
+            DnsProtocol::Udp,
+            None,
+            Vec::new(),
+        );
+        storage.write_batch(&[entry]).await.unwrap();
+
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), 1, "expected one log file, got {names:?}");
+        assert!(
+            names[0].starts_with("query.") && names[0].ends_with(".log"),
+            "daily file must stay readable by query(): {}",
+            names[0]
+        );
+
+        let all = storage
+            .query(QueryLogParams {
+                limit: Some(10),
+                ..QueryLogParams::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].domain, "example.com");
+        assert_eq!(all[0].client_ip, "10.0.0.2");
+
+        let matching = storage
+            .query(QueryLogParams {
+                domain: Some("example".to_string()),
+                ..QueryLogParams::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(matching.len(), 1);
+
+        let missing = storage
+            .query(QueryLogParams {
+                domain: Some("no-such-domain".to_string()),
+                ..QueryLogParams::default()
+            })
+            .await
+            .unwrap();
+        assert!(missing.is_empty());
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

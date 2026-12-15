@@ -10,6 +10,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- Foreground notification of the VPN service (Android 13+). The service
+         still runs when the permission is denied; the notification is then only
+         visible in the system task manager. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     
     <!-- VPN permission - required for local DNS interception -->
     <uses-permission android:name="android.permission.BIND_VPN_SERVICE" />
@@ -45,7 +50,39 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        
+
+        <!-- Secondary screens. None of them was declared before, so every
+             "Custom rules"/"Query log"/... button threw ActivityNotFound and
+             the app could only ever show the home screen. -->
+        <activity
+            android:name=".CustomRulesActivity"
+            android:exported="false"
+            android:parentActivityName=".MainActivity" />
+        <activity
+            android:name=".FilterListsActivity"
+            android:exported="false"
+            android:parentActivityName=".MainActivity" />
+        <activity
+            android:name=".QueryLogActivity"
+            android:exported="false"
+            android:parentActivityName=".MainActivity" />
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:parentActivityName=".MainActivity" />
+        <activity
+            android:name=".DnsSettingsActivity"
+            android:exported="false"
+            android:parentActivityName=".MainActivity" />
+        <activity
+            android:name=".ParentalControlActivity"
+            android:exported="false"
+            android:parentActivityName=".MainActivity" />
+        <activity
+            android:name=".AboutActivity"
+            android:exported="false"
+            android:parentActivityName=".MainActivity" />
+
         <!-- VPN Service for DNS interception -->
         <service
             android:name=".SanadVpnService"
@@ -57,12 +94,15 @@
             </intent-filter>
         </service>
         
-        <!-- Background DNS service -->
-        <service
-            android:name=".DnsBackgroundService"
-            android:exported="false"
-            android:foregroundServiceType="dataSync" />
-        
+        <!-- Background DNS service: removed. The VPN service is the only
+             engine owner (see SanadVpnService class doc). -->
+
+        <!-- Notification "Stop" action. It was never declared before, so the
+             broadcast from the notification was silently undelivered. -->
+        <receiver
+            android:name=".StopReceiver"
+            android:exported="false" />
+
         <!-- Boot receiver for auto-start -->
         <receiver
             android:name=".BootReceiver"

@@ -1,6 +1,9 @@
 <resources>
     <!-- Base application theme -->
     <style name="Theme.SANADDNS" parent="Theme.Material3.DayNight.NoActionBar">
+        <!-- Required by androidx.preference: PreferenceFragmentCompat throws
+             "Must specify preferenceTheme in theme" without it. -->
+        <item name="preferenceTheme">@style/PreferenceThemeOverlay</item>
         <!-- Primary brand color -->
         <item name="colorPrimary">@color/primary</item>
         <item name="colorPrimaryContainer">@color/primary_container</item>

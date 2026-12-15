@@ -64,7 +64,7 @@ class SanadCore {
         private external fun prefetchDomains(handle: Long, domains: Array<String>): Boolean
 
         @Suppress("UNUSED_PARAMETER")
-        private external fun queryLog(handle: Long, limit: Int, offset: Int, clientIp: String, domain: String): String
+        private external fun queryLog(handle: Long, limit: Int, offset: Int, clientIp: String?, domain: String?): String
 
         @Suppress("UNUSED_PARAMETER")
         private external fun getQueryLogStats(handle: Long): String
@@ -186,7 +186,7 @@ class SanadCore {
         return try { clearCache(nativeHandle) } catch (e: Throwable) { false }
     }
 
-    suspend fun queryLog(limit: Int, offset: Int, clientIp: String, domain: String): String? {
+    suspend fun queryLog(limit: Int, offset: Int, clientIp: String?, domain: String?): String? {
         return withContext(Dispatchers.IO) {
             if (!libraryLoaded || nativeHandle == 0L) return@withContext null
             try { queryLog(nativeHandle, limit, offset, clientIp, domain) } catch (e: Throwable) { null }

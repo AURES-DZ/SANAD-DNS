@@ -49,8 +49,8 @@
 -keep class androidx.work.** { *; }
 
 # Keep JNI bridge
+-keep class com.sanad.dns.SanadCore { *; }
 -keep class com.sanad.dns.SanadVpnService { *; }
--keep class com.sanad.dns.DnsBackgroundService { *; }
 -keep class com.sanad.dns.BootReceiver { *; }
 -keep class com.sanad.dns.StopReceiver { *; }
 

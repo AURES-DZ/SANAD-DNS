@@ -385,10 +385,11 @@ jobs:
             -keyalg RSA -keysize 2048 -validity 10000 \
             -dname "CN=SANAD-DNS CI, OU=Development, O=SANAD-DNS, C=DZ"
 
-      # JVM unit tests for the VPN packet processor (DnsPacketProcessorTest):
-      # pure-Kotlin packet parsing/routing with a fake engine. No device or
-      # emulator is involved and no real-device behaviour is claimed.
-      - name: Run Android JVM unit tests (packet processor)
+      # JVM unit tests: VPN packet parsing/routing (DnsPacketProcessorTest),
+      # the JNI JSON contracts (SanadJsonTest) and the engine config writer
+      # (SanadEngineConfigTest). Pure JVM with fakes: no device or emulator is
+      # involved and no real-device behaviour is claimed.
+      - name: Run Android JVM unit tests
         working-directory: android
         run: gradle testDebugUnitTest --no-daemon --stacktrace
 
@@ -412,10 +413,31 @@ jobs:
           APK=android/app/build/outputs/apk/debug/app-debug.apk
           test -s "$APK"
           "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION/apksigner" verify --verbose "$APK"
+          "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION/apksigner" verify --print-certs "$APK"
           "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION/aapt" dump badging "$APK"
           for abi in arm64-v8a armeabi-v7a x86_64 x86; do
             unzip -l "$APK" | grep -q "lib/$abi/libsanad_android.so"
           done
+
+      # Publish the exact bytes the user is asked to install: size, sha256,
+      # signing certificate and package id, read from the built artifacts.
+      - name: Record APK identity in the job summary
+        run: |
+          APK=android/app/build/outputs/apk/debug/app-debug.apk
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION"
+          {
+            echo "### Debug APK"
+            echo ""
+            echo '```'
+            sha256sum "$APK"
+            stat -c '%s bytes' "$APK"
+            "$BUILD_TOOLS/apksigner" verify --print-certs "$APK" | grep -E 'Signer #1'
+            "$BUILD_TOOLS/aapt" dump badging "$APK" | head -1
+            echo '```'
+            echo ""
+            echo "Debug-signed with the temporary CI key - not a release build."
+            echo "Install with: adb install -r app-debug.apk"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # ===== Upload Artifact =====
       - name: Upload Debug APK

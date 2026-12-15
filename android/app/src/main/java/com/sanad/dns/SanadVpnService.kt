@@ -1,10 +1,17 @@
 package com.sanad.dns
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -13,7 +20,16 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 
 /**
- * SANAD-DNS VPN Service — DNS-only packet loop (this slice).
+ * SANAD-DNS VPN service — the **single owner** of the engine lifecycle.
+ *
+ * Every other entry point (launcher, boot receiver, notification stop action)
+ * goes through this service. The previous build shipped two engine-owning
+ * services: [SanadVpnService] established TUN and started the engine, while
+ * `DnsBackgroundService` (started by `BootReceiver`) also called
+ * `SanadManager.start()` and, on destroy, called `SanadManager.stop()` — so the
+ * notification's stop action could kill the engine underneath a live VPN and
+ * turn every query into a silent drop. `DnsBackgroundService` is removed; this
+ * service posts the foreground notification instead.
  *
  * Honest scope: IPv4/UDP DNS (destination port 53) only. Packets entering TUN
  * that are not UDP-to-port-53 DNS queries — TCP, IPv6, fragmented IPv4, other
@@ -50,6 +66,8 @@ class SanadVpnService : VpnService() {
     companion object {
         const val VPN_NAME = "SANAD-DNS"
         const val DNS_PORT = 53
+        private const val CHANNEL_ID = "sanad_vpn_channel"
+        private const val NOTIFICATION_ID = 1001
 
         @Volatile
         private var _isVpnActive = false
@@ -63,9 +81,8 @@ class SanadVpnService : VpnService() {
         @Volatile
         private var _respondedPackets: Long = 0
 
-        fun isVpnActive(context: Context): Boolean {
-            return _isVpnActive
-        }
+        /** True only after TUN was actually established by this service. */
+        fun isVpnActive(context: Context): Boolean = _isVpnActive
 
         /** Last explicit packet-drop reason/detail, or a VPN/engine start failure. */
         fun lastPacketError(): String? = _lastPacketError
@@ -76,15 +93,23 @@ class SanadVpnService : VpnService() {
         /** Total DNS packets answered by the engine in the current/last packet-loop run. */
         fun respondedPacketCount(): Long = _respondedPackets
 
+        /**
+         * The consent intent the user must approve, or null when consent was
+         * already granted. Callers (MainActivity) launch it with
+         * `ActivityResultContracts.StartActivityForResult` and start the
+         * service on RESULT_OK; nothing here pretends the VPN is up.
+         */
+        fun prepareIntent(context: Context): Intent? = VpnService.prepare(context)
+
+        /** Starts the VPN service. Only valid after [prepareIntent] returned null. */
         fun startVpn(context: Context) {
-            val intent = VpnService.prepare(context)
-            if (intent != null) {
-                // Need user permission
-                context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            } else {
-                _isVpnActive = true
-                context.startService(Intent(context, SanadVpnService::class.java))
-            }
+            // startForegroundService guarantees the service is allowed to post
+            // its ongoing notification; onStartCommand calls startForeground
+            // immediately, well inside the 5 second window.
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, SanadVpnService::class.java)
+            )
         }
 
         fun stopVpn(context: Context) {
@@ -93,7 +118,13 @@ class SanadVpnService : VpnService() {
         }
     }
 
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForeground(NOTIFICATION_ID, buildNotification())
         if (!isRunning) {
             startVpn()
         }
@@ -105,14 +136,13 @@ class SanadVpnService : VpnService() {
             try {
                 // Ensure the engine is actually up before establishing TUN.
                 // Fail closed: without an engine we stop instead of pretending
-                // to filter traffic (the old code established TUN and then
+                // to filter traffic (a previous build established TUN and then
                 // passed every packet through untouched).
                 val manager = SanadManager.getInstance(this@SanadVpnService)
-                val configPath = getSharedPreferences("sanad_prefs", Context.MODE_PRIVATE)
-                    .getString("config_path", "sanad.yaml") ?: "sanad.yaml"
-                if (!manager.start(configPath)) {
-                    val message = "DNS engine unavailable: SanadManager.start(config=$configPath) " +
-                        "returned false; VPN not established (fail-closed, no pass-through)"
+                if (!manager.start()) {
+                    val message = "DNS engine unavailable: SanadManager.start(config=${manager.configPath()}) " +
+                        "returned false; VPN not established (fail-closed, no pass-through). " +
+                        "Check logcat tag SanadCore for the native error."
                     Log.e(TAG, message)
                     _lastPacketError = message
                     _isVpnActive = false
@@ -159,7 +189,7 @@ class SanadVpnService : VpnService() {
 
                     processPackets()
                 } else {
-                    val message = "Failed to establish VPN interface"
+                    val message = "Failed to establish VPN interface (establish() returned null)"
                     Log.e(TAG, message)
                     _lastPacketError = message
                     _isVpnActive = false
@@ -262,6 +292,54 @@ class SanadVpnService : VpnService() {
         }
     }
 
+    private fun buildNotification(): Notification {
+        val contentIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val stopIntent = PendingIntent.getBroadcast(
+            this,
+            0,
+            Intent(this, StopReceiver::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(getString(R.string.notification_title))
+            .setContentText(getString(R.string.notification_text))
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentIntent(contentIntent)
+            .setOngoing(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .addAction(
+                NotificationCompat.Action.Builder(
+                    R.drawable.ic_stop,
+                    getString(R.string.notification_stop),
+                    stopIntent
+                ).build()
+            )
+            .build()
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "SANAD-DNS VPN",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "DNS filtering VPN service"
+                setShowBadge(false)
+            }
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.createNotificationChannel(channel)
+        }
+    }
+
     override fun onRevoke() {
         super.onRevoke()
         isRunning = false
@@ -278,6 +356,8 @@ class SanadVpnService : VpnService() {
         scope.cancel()
         vpnInterface?.close()
         vpnInterface = null
+        // This service owns the engine: do not leave it running without a VPN.
+        SanadManager.getInstance(this).stop()
         Log.i(TAG, "VPN service destroyed")
     }
 }

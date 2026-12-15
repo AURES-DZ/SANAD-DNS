@@ -235,7 +235,7 @@ cargo test --target aarch64-linux-android
 
 ### Logcat
 ```bash
-adb logcat -s SanadCore SanadManager SanadVpnService DnsBackgroundService
+adb logcat -s SanadCore SanadManager SanadVpnService AppConfig
 ```
 
 ### Native Debugging
