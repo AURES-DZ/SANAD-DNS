@@ -36,6 +36,54 @@ pub struct SanadConfig {
     pub http3: Http3Config,
 }
 
+/// DoH (DNS over HTTPS) Server Configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DohConfig {
+    #[serde(default = "default_doh_port")]
+    pub port: u16,
+    #[serde(default = "default_doh_path")]
+    pub path: String,
+    #[serde(default)]
+    pub tls_config: Option<TlsConfig>,
+}
+
+/// DoT (DNS over TLS) Server Configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DotConfig {
+    #[serde(default = "default_dot_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub tls_config: Option<TlsConfig>,
+}
+
+/// DoQ (DNS over QUIC) Server Configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DoqConfig {
+    #[serde(default = "default_doq_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub tls_config: Option<TlsConfig>,
+}
+
+fn default_doh_port() -> u16 {
+    443
+}
+
+fn default_doh_path() -> String {
+    "/dns-query".to_string()
+}
+
+fn default_dot_port() -> u16 {
+    853
+}
+
+fn default_doq_port() -> u16 {
+    853
+}
+
 /// DNS Server Configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,9 +105,15 @@ pub struct DnsConfig {
     #[serde(default)]
     pub enable_doh: bool,
     #[serde(default)]
+    pub doh: DohConfig,
+    #[serde(default)]
     pub enable_dot: bool,
     #[serde(default)]
+    pub dot: DotConfig,
+    #[serde(default)]
     pub enable_doq: bool,
+    #[serde(default)]
+    pub doq: DoqConfig,
     #[serde(default)]
     pub enable_dnscrypt: bool,
     #[serde(default)]
@@ -80,6 +134,34 @@ fn default_cache_size_mb() -> u64 {
     64
 }
 
+impl Default for DohConfig {
+    fn default() -> Self {
+        Self {
+            port: default_doh_port(),
+            path: default_doh_path(),
+            tls_config: None,
+        }
+    }
+}
+
+impl Default for DotConfig {
+    fn default() -> Self {
+        Self {
+            port: default_dot_port(),
+            tls_config: None,
+        }
+    }
+}
+
+impl Default for DoqConfig {
+    fn default() -> Self {
+        Self {
+            port: default_doq_port(),
+            tls_config: None,
+        }
+    }
+}
+
 impl Default for DnsConfig {
     fn default() -> Self {
         Self {
@@ -97,8 +179,11 @@ impl Default for DnsConfig {
             enable_dnssec: false,
             dnssec_validation_mode: DnssecValidationMode::None,
             enable_doh: true,
+            doh: DohConfig::default(),
             enable_dot: true,
+            dot: DotConfig::default(),
             enable_doq: true,
+            doq: DoqConfig::default(),
             enable_dnscrypt: false,
             ratelimit: None,
             rebinding_protection: true,
