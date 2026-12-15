@@ -1621,9 +1621,11 @@ mod tests {
     // (iv) After max_stale (measured from expiry) the entry is a plain miss.
     #[test]
     fn test_rfc8767_beyond_max_stale_is_miss_never_stale() {
-        let mut policy = TtlPolicy::default();
-        policy.max_ttl = 3600;
-        policy.stale_ttl = Some(100); // 100s stale window from expiry
+        let policy = TtlPolicy {
+            max_ttl: 3600,
+            stale_ttl: Some(100), // 100s stale window from expiry
+            ..Default::default()
+        };
         let cache = DnsCache::new(1000, 4, policy);
 
         // Effective TTL 60s, inserted 1000s ago => 940s past expiry >> 100s.

@@ -582,8 +582,10 @@ mod tests {
 
     #[test]
     fn test_max_stale_hard_cap() {
-        let mut policy = TtlPolicy::default();
-        policy.stale_ttl = Some(999_999_999);
+        let mut policy = TtlPolicy {
+            stale_ttl: Some(999_999_999),
+            ..Default::default()
+        };
         assert_eq!(
             policy.max_stale_age(),
             Some(Duration::from_secs(u64::from(MAX_STALE_HARD_CAP_SECS)))
