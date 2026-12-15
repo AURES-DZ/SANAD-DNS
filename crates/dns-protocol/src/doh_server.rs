@@ -355,8 +355,7 @@ impl Drop for DohServer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::DnsServer as _;
-    use base64::{engine::general_purpose::STANDARD as b64_engine, Engine as _};
+    use base64::engine::general_purpose::STANDARD as b64_engine;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
