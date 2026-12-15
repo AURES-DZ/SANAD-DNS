@@ -4,10 +4,13 @@
 //! and efficient concurrent access using sharded design.
 
 use std::collections::hash_map::DefaultHasher;
+use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
+use dashmap::mapref::entry::Entry;
 use dashmap::DashMap;
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 use hickory_proto::serialize::binary::{BinDecoder, BinEncodable, BinEncoder, Restrict};
@@ -140,10 +143,33 @@ impl DnsCacheEntry {
             .unwrap_or(Duration::MAX)
     }
 
-    /// Check if entry can be served stale (RFC 8767)
-    /// Delegates to TtlPolicy::stale_status for RFC 8767 compliant behavior
+    /// Effective TTL (seconds) for this entry under `ttl_policy`.
+    pub fn effective_ttl(&self, ttl_policy: &TtlPolicy) -> u32 {
+        ttl_policy.effective_ttl(self.original_ttl, self.is_negative)
+    }
+
+    /// Time elapsed since this entry expired, or `None` while it is still
+    /// fresh. The serve-stale window is measured from expiry, i.e. from
+    /// `cached_at + effective_ttl`, not from insertion (RFC 8767).
+    pub fn time_since_expiry(&self, ttl_policy: &TtlPolicy) -> Option<Duration> {
+        let effective = Duration::from_secs(self.effective_ttl(ttl_policy) as u64);
+        if effective == Duration::ZERO {
+            return None;
+        }
+        let elapsed = self.elapsed();
+        if elapsed >= effective {
+            Some(elapsed - effective)
+        } else {
+            None
+        }
+    }
+
+    /// Check if entry can be served stale (RFC 8767). Delegates to
+    /// [`TtlPolicy::stale_status`] with this entry's insertion age and
+    /// effective TTL. TTL=0 entries can never be served stale.
     pub fn can_serve_stale(&self, ttl_policy: &TtlPolicy) -> bool {
-        let (can_serve, _) = ttl_policy.stale_status(self.elapsed());
+        let effective = Duration::from_secs(self.effective_ttl(ttl_policy) as u64);
+        let (can_serve, _) = ttl_policy.stale_status(self.elapsed(), effective);
         can_serve
     }
 
@@ -164,10 +190,11 @@ impl DnsCacheEntry {
     /// Get records with stale TTL for response (RFC 8767)
     /// When serving stale data, RFC 8767 recommends a small TTL (e.g., 30 seconds)
     /// to indicate the data is stale while avoiding cache storms.
-    pub fn records_with_stale_ttl(&self, _ttl_policy: &TtlPolicy) -> Vec<Record> {
-        // RFC 8767: serve stale with a small TTL (30 seconds default)
-        // This avoids clients caching stale data for too long
-        let stale_ttl = 30u32;
+    pub fn records_with_stale_ttl(&self, ttl_policy: &TtlPolicy) -> Vec<Record> {
+        // RFC 8767: serve stale with a small clipped TTL (30s default,
+        // configurable via TtlPolicy::stale_response_ttl_secs) so downstream
+        // caches do not hold the stale data for long.
+        let stale_ttl = ttl_policy.stale_response_ttl();
 
         self.records
             .iter()
@@ -266,6 +293,17 @@ pub struct DnsCache {
     negative_cache: DashMap<DnsCacheKey, DnsCacheEntry>,
     /// Negative cache configuration (ceiling for entries/memory)
     negative_cache_config: NegativeCacheConfig,
+    /// Tracked negative-cache memory usage in bytes (dual ceiling with max_entries)
+    negative_bytes: AtomicU64,
+    /// FIFO insertion order of negative keys, for oldest-first eviction.
+    /// May contain stale entries for keys already removed/expired; eviction
+    /// skips keys no longer present.
+    negative_order: parking_lot::Mutex<VecDeque<DnsCacheKey>>,
+    /// Keys with an in-flight stale refresh (single-flight, RFC 8767):
+    /// concurrent requests for the same expired key share one upstream call.
+    refresh_inflight: DashMap<DnsCacheKey, ()>,
+    /// Last failed stale-refresh attempt per key, for the recheck throttle.
+    last_refresh_failure: DashMap<DnsCacheKey, Instant>,
     /// Maximum cache size per shard
     #[allow(dead_code)]
     max_size_per_shard: usize,
@@ -296,6 +334,9 @@ pub struct CacheStats {
     pub evictions: std::sync::atomic::AtomicU64,
     pub negative_hits: std::sync::atomic::AtomicU64,
     pub stale_served: std::sync::atomic::AtomicU64,
+    pub stale_refresh_ok: std::sync::atomic::AtomicU64,
+    pub stale_refresh_fail: std::sync::atomic::AtomicU64,
+    pub negative_evictions: std::sync::atomic::AtomicU64,
 }
 
 impl CacheStats {
@@ -309,6 +350,54 @@ impl CacheStats {
         } else {
             hits as f64 / total as f64
         }
+    }
+}
+
+/// Estimated memory weight of a negative-cache entry, used for the
+/// byte ceiling (`NegativeCacheConfig::max_memory_bytes`).
+fn negative_entry_weight(key: &DnsCacheKey, entry: &DnsCacheEntry) -> u64 {
+    let records_size: usize = entry
+        .records
+        .iter()
+        .map(|r| r.rdata.len() + r.name.len() + 100)
+        .sum();
+    (records_size + 512 + key.qname.len()) as u64
+}
+
+fn atomic_sub_saturating(counter: &AtomicU64, value: u64) {
+    let _ = counter.fetch_update(
+        std::sync::atomic::Ordering::Relaxed,
+        std::sync::atomic::Ordering::Relaxed,
+        |current| Some(current.saturating_sub(value)),
+    );
+}
+
+/// Result of a [`DnsCache::lookup`]: the single source of truth for the
+/// fresh / stale / miss decision shared by the pipeline and the resolver.
+#[derive(Debug, Clone)]
+pub enum CacheLookup {
+    /// Entry is present and within its effective TTL.
+    Fresh(DnsCacheEntry),
+    /// Positive entry is expired but still inside the RFC 8767 stale
+    /// window (measured from expiry). Callers must attempt an upstream
+    /// refresh first and may serve this entry stale only if that fails.
+    Stale(DnsCacheEntry),
+    /// No usable entry (absent, TTL=0, or beyond the stale window).
+    Miss,
+}
+
+/// Single-flight guard for a stale refresh of one key. While a guard is
+/// alive, [`DnsCache::try_acquire_refresh`] returns `None` for the same
+/// key, so concurrent requests share one upstream refresh. Dropping the
+/// guard releases the key.
+pub struct RefreshGuard<'a> {
+    cache: &'a DnsCache,
+    key: DnsCacheKey,
+}
+
+impl Drop for RefreshGuard<'_> {
+    fn drop(&mut self) {
+        self.cache.refresh_inflight.remove(&self.key);
     }
 }
 
@@ -345,6 +434,10 @@ impl DnsCache {
             stats: Arc::new(CacheStats::default()),
             negative_cache: DashMap::new(),
             negative_cache_config,
+            negative_bytes: AtomicU64::new(0),
+            negative_order: parking_lot::Mutex::new(VecDeque::new()),
+            refresh_inflight: DashMap::new(),
+            last_refresh_failure: DashMap::new(),
             max_size_per_shard: shard_size,
         }
     }
@@ -369,94 +462,214 @@ impl DnsCache {
         (hasher.finish() as usize) & (self.num_shards - 1)
     }
 
-    /// Check if negative cache has reached its ceiling and evict oldest if needed
+    /// Enforce the dual negative-cache ceiling (entry count and bytes):
+    /// while either ceiling (when > 0, 0 = unlimited) is exceeded, evict the
+    /// oldest inserted entry (FIFO) and count it in `negative_evictions`.
     fn enforce_negative_cache_ceiling(&self) {
         let max_entries = self.negative_cache_config.max_entries;
-        if max_entries > 0 && self.negative_cache.len() >= max_entries {
-            // Evict oldest entries (simple FIFO eviction for DashMap)
-            // In a production system, you'd want LRU, but DashMap doesn't support it natively
-            // We'll remove a batch of entries to avoid doing this on every insert
-            let to_remove: Vec<DnsCacheKey> = self
-                .negative_cache
-                .iter()
-                .take((max_entries / 10).max(1))
-                .map(|entry| entry.key().clone())
-                .collect();
-            for key in to_remove {
-                self.negative_cache.remove(&key);
+        let max_bytes = self.negative_cache_config.max_memory_bytes as u64;
+
+        loop {
+            let over_entries = max_entries > 0 && self.negative_cache.len() > max_entries;
+            let over_bytes = max_bytes > 0
+                && self
+                    .negative_bytes
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    > max_bytes;
+            if !over_entries && !over_bytes {
+                break;
+            }
+
+            // Pop the oldest key; the order lock is released before touching
+            // the DashMap so shard locks are never held across the mutex.
+            let candidate = self.negative_order.lock().pop_front();
+            let Some(key) = candidate else {
+                break;
+            };
+
+            if let Some((removed_key, removed_entry)) = self.negative_cache.remove(&key) {
+                let weight = negative_entry_weight(&removed_key, &removed_entry);
+                atomic_sub_saturating(&self.negative_bytes, weight);
+                self.stats
+                    .negative_evictions
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 self.stats
                     .evictions
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
+            // Keys already gone (expired/removed) are skipped silently.
         }
-        // Note: max_memory_bytes enforcement would require tracking entry sizes
-        // which adds overhead. For now, we rely on max_entries as the primary ceiling.
     }
 
-    /// Lookup a key in the cache
-    pub fn get(&self, key: &DnsCacheKey) -> Option<DnsCacheEntry> {
+    /// Tracked negative-cache memory usage in bytes.
+    pub fn negative_bytes(&self) -> u64 {
+        self.negative_bytes
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Decide whether a key may start a stale refresh now: it must not be
+    /// within the failure throttle window (`stale_failure_throttle_secs`,
+    /// default 300s from the last failed refresh for this key).
+    pub fn refresh_throttled(&self, key: &DnsCacheKey) -> bool {
+        let throttle = self.ttl_policy.stale_failure_throttle_secs;
+        if throttle == 0 {
+            return false;
+        }
+        match self.last_refresh_failure.get(key).map(|ts| *ts) {
+            Some(last) => last.elapsed() < Duration::from_secs(throttle),
+            None => false,
+        }
+    }
+
+    /// Whether a stale refresh for `key` is currently in flight.
+    pub fn is_refresh_inflight(&self, key: &DnsCacheKey) -> bool {
+        self.refresh_inflight.contains_key(key)
+    }
+
+    /// Try to become the single-flight refresh leader for `key`. Returns
+    /// `None` when another request is already refreshing this key.
+    pub fn try_acquire_refresh(&self, key: &DnsCacheKey) -> Option<RefreshGuard<'_>> {
+        match self.refresh_inflight.entry(key.clone()) {
+            Entry::Vacant(entry) => {
+                entry.insert(());
+                Some(RefreshGuard {
+                    cache: self,
+                    key: key.clone(),
+                })
+            }
+            Entry::Occupied(_) => None,
+        }
+    }
+
+    /// Record a successful stale refresh: bumps `stale_refresh_ok` and
+    /// clears the failure-throttle timestamp for the key.
+    pub fn record_refresh_success(&self, key: &DnsCacheKey) {
+        self.stats
+            .stale_refresh_ok
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.last_refresh_failure.remove(key);
+    }
+
+    /// Record a failed stale refresh: bumps `stale_refresh_fail` and starts
+    /// the per-key throttle window for subsequent rechecks.
+    pub fn record_refresh_failure(&self, key: &DnsCacheKey) {
+        self.stats
+            .stale_refresh_fail
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.last_refresh_failure
+            .insert(key.clone(), Instant::now());
+    }
+
+    /// Count one stale serve (the caller actually returned stale data).
+    pub fn note_stale_served(&self) {
+        self.stats
+            .stale_served
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.stats
+            .hits
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Single-source lookup decision (fresh / stale / miss) used by both
+    /// the engine pipeline and the resolver. Fresh hits bump `hits` (plus
+    /// `negative_hits` for negative entries); a miss bumps `misses`. A
+    /// stale result bumps nothing: callers count it via
+    /// [`DnsCache::note_stale_served`] only when they actually serve it,
+    /// after an upstream refresh attempt (RFC 8767).
+    pub fn lookup(&self, key: &DnsCacheKey) -> CacheLookup {
         // Check negative cache first. Clone the entry out of the DashMap
         // ref before removing it below: holding the ref keeps the shard
         // locked, and remove() on the same shard would deadlock.
+        // (Deadlock fix from 9e6d5de1; preserved verbatim.)
         if let Some(entry) = self.negative_cache.get(key).map(|entry| entry.clone()) {
-            if !entry.is_expired(&self.ttl_policy) {
+            if entry.effective_ttl(&self.ttl_policy) > 0 && !entry.is_expired(&self.ttl_policy) {
                 self.stats
                     .negative_hits
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 self.stats
                     .hits
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                return Some(entry);
+                return CacheLookup::Fresh(entry);
             } else {
-                // Expired negative entry - remove it
-                self.negative_cache.remove(key);
+                // Expired (or TTL=0) negative entry - remove it. Negative
+                // entries are never served stale.
+                if let Some((removed_key, removed_entry)) = self.negative_cache.remove(key) {
+                    let weight = negative_entry_weight(&removed_key, &removed_entry);
+                    atomic_sub_saturating(&self.negative_bytes, weight);
+                }
             }
         }
 
-        // Check positive cache
+        // Check positive cache. Clone out of the shard first so the shard
+        // ref is dropped before any remove() below.
         let shard_idx = self.shard_index(key);
         let shard = &self.shards[shard_idx];
+        let cloned = shard.cache.get(key).cloned();
 
-        if let Some(entry) = shard.cache.get(key) {
-            if !entry.is_expired(&self.ttl_policy) {
+        if let Some(entry) = cloned {
+            if entry.effective_ttl(&self.ttl_policy) > 0 && !entry.is_expired(&self.ttl_policy) {
                 self.stats
                     .hits
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                return Some(entry.clone());
-            } else {
-                // Entry expired - check RFC 8767 stale status
-                let (can_serve_stale, within_stale_window) =
-                    self.ttl_policy.stale_status(entry.elapsed());
-                if can_serve_stale {
-                    // Serve stale (RFC 8767: serve stale while revalidating)
-                    self.stats
-                        .stale_served
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    self.stats
-                        .hits
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    return Some(entry.clone());
-                } else if within_stale_window {
-                    // Entry is within stale window but serve_stale is disabled
-                    // Don't serve stale, but don't remove yet (let background cleanup handle it)
-                } else {
-                    // Entry is beyond stale window - it's truly expired
-                    // Note: QuickCache handles its own eviction, but we could explicitly remove
-                }
+                return CacheLookup::Fresh(entry);
             }
+            if entry.can_serve_stale(&self.ttl_policy) {
+                return CacheLookup::Stale(entry);
+            }
+            // Beyond the stale window (or TTL=0): truly unusable, remove so
+            // it can never be served stale later.
+            shard.cache.remove(key);
         }
 
         self.stats
             .misses
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        None
+        CacheLookup::Miss
     }
 
-    /// Insert an entry into the cache
+    /// Lookup a key in the cache (legacy convenience): returns fresh entries
+    /// and, for backwards compatibility, stale-eligible entries (counted in
+    /// `stale_served`). New callers should use [`DnsCache::lookup`] and
+    /// drive the RFC 8767 refresh flow themselves.
+    pub fn get(&self, key: &DnsCacheKey) -> Option<DnsCacheEntry> {
+        match self.lookup(key) {
+            CacheLookup::Fresh(entry) => Some(entry),
+            CacheLookup::Stale(entry) => {
+                self.note_stale_served();
+                Some(entry)
+            }
+            CacheLookup::Miss => None,
+        }
+    }
+
+    /// Insert an entry into the cache. Entries with `original_ttl == 0`
+    /// are never stored (positive or negative) and never serve-staled
+    /// (RFC 8767 / RFC 2308).
     pub fn insert(&self, key: DnsCacheKey, entry: DnsCacheEntry) {
+        if entry.original_ttl == 0 {
+            return;
+        }
+
         self.stats
             .insertions
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
+        if entry.is_negative {
+            let weight = negative_entry_weight(&key, &entry);
+            let replaced = self.negative_cache.insert(key.clone(), entry);
+            if let Some((old_key, old_entry)) = replaced {
+                atomic_sub_saturating(
+                    &self.negative_bytes,
+                    negative_entry_weight(&old_key, &old_entry),
+                );
+            }
+            self.negative_bytes
+                .fetch_add(weight, std::sync::atomic::Ordering::Relaxed);
+            self.negative_order.lock().push_back(key);
+            // Enforce the dual ceiling (entries + bytes), evicting oldest.
+            self.enforce_negative_cache_ceiling();
+            return;
+        }
 
         let shard_idx = self.shard_index(&key);
         let shard = &self.shards[shard_idx];
@@ -468,13 +681,9 @@ impl DnsCache {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
 
-        if entry.is_negative {
-            // Enforce negative cache ceiling before inserting
-            self.enforce_negative_cache_ceiling();
-            self.negative_cache.insert(key, entry);
-        } else {
-            shard.cache.insert(key, entry);
-        }
+        shard.cache.insert(key.clone(), entry);
+        // Fresh data supersedes any earlier refresh failure for this key.
+        self.last_refresh_failure.remove(&key);
     }
 
     /// Remove an entry from the cache
@@ -482,7 +691,16 @@ impl DnsCache {
         let shard_idx = self.shard_index(key);
         let shard = &self.shards[shard_idx];
 
-        shard.cache.remove(key).is_some() || self.negative_cache.remove(key).is_some()
+        let removed_positive = shard.cache.remove(key).is_some();
+        let removed_negative =
+            if let Some((removed_key, removed_entry)) = self.negative_cache.remove(key) {
+                let weight = negative_entry_weight(&removed_key, &removed_entry);
+                atomic_sub_saturating(&self.negative_bytes, weight);
+                true
+            } else {
+                false
+            };
+        removed_positive || removed_negative
     }
 
     /// Clear all caches
@@ -491,6 +709,10 @@ impl DnsCache {
             shard.cache.clear();
         }
         self.negative_cache.clear();
+        self.negative_bytes
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        self.negative_order.lock().clear();
+        self.last_refresh_failure.clear();
     }
 
     /// Get cache statistics
@@ -513,6 +735,18 @@ impl DnsCache {
             stale_served: self
                 .stats
                 .stale_served
+                .load(std::sync::atomic::Ordering::Relaxed),
+            stale_refresh_ok: self
+                .stats
+                .stale_refresh_ok
+                .load(std::sync::atomic::Ordering::Relaxed),
+            stale_refresh_fail: self
+                .stats
+                .stale_refresh_fail
+                .load(std::sync::atomic::Ordering::Relaxed),
+            negative_evictions: self
+                .stats
+                .negative_evictions
                 .load(std::sync::atomic::Ordering::Relaxed),
             total_entries: self.total_entries(),
             hit_rate: self.stats.hit_rate(),
@@ -552,9 +786,11 @@ impl DnsCache {
         CacheSizeInfo {
             positive_entries: positive,
             negative_entries: negative,
+            negative_bytes: self.negative_bytes(),
             max_positive_entries: max_positive,
             num_shards: self.num_shards,
             negative_cache_max_entries: self.negative_cache_config.max_entries,
+            negative_cache_max_bytes: self.negative_cache_config.max_memory_bytes,
         }
     }
 
@@ -573,6 +809,9 @@ pub struct CacheStatsSnapshot {
     pub evictions: u64,
     pub negative_hits: u64,
     pub stale_served: u64,
+    pub stale_refresh_ok: u64,
+    pub stale_refresh_fail: u64,
+    pub negative_evictions: u64,
     pub total_entries: usize,
     pub hit_rate: f64,
 }
@@ -582,9 +821,11 @@ pub struct CacheStatsSnapshot {
 pub struct CacheSizeInfo {
     pub positive_entries: usize,
     pub negative_entries: usize,
+    pub negative_bytes: u64,
     pub max_positive_entries: usize,
     pub num_shards: usize,
     pub negative_cache_max_entries: usize,
+    pub negative_cache_max_bytes: usize,
 }
 
 #[cfg(test)]
@@ -618,11 +859,12 @@ mod tests {
 
         // Positive response - respect_authoritative is true in default
         assert_eq!(policy.effective_ttl(3600, false), 3600); // within range
-        assert_eq!(policy.effective_ttl(0, false), policy.min_ttl); // below min -> clamped to min
+        assert_eq!(policy.effective_ttl(0, false), 0); // TTL=0: never cached (RFC 8767)
         assert_eq!(policy.effective_ttl(100000, false), policy.max_ttl); // above max -> clamped to max
 
-        // Negative response
-        assert_eq!(policy.effective_ttl(0, true), policy.negative_ttl);
+        // Negative response: configured negative TTL for TTL>0, 0 stays 0
+        assert_eq!(policy.effective_ttl(3600, true), policy.negative_ttl);
+        assert_eq!(policy.effective_ttl(0, true), 0);
     }
 
     #[test]
@@ -684,6 +926,8 @@ mod tests {
         assert_eq!(policy.negative_ttl, 300);
         assert!(policy.serve_stale_enabled);
         assert_eq!(policy.stale_ttl, Some(86400));
+        assert_eq!(policy.stale_response_ttl_secs, 30);
+        assert_eq!(policy.stale_failure_throttle_secs, 300);
     }
 
     #[test]
@@ -812,45 +1056,58 @@ mod tests {
 
     #[test]
     fn test_stale_status_rfc8767() {
-        let policy = TtlPolicy::default();
-
-        // Fresh entry - not expired
-        let fresh_age = Duration::from_secs(100);
-        let (_can_serve, within_window) = policy.stale_status(fresh_age);
-        // Fresh entries are not "stale" but within_stale_window should be true if stale_ttl > age
-        assert!(within_window);
-
-        // Expired but within stale window
-        let _expired_age = Duration::from_secs(50000); // > max_ttl (86400) but < stale_ttl (86400)
-                                                       // Actually with default policy, max_ttl == stale_ttl == 86400
-                                                       // So an entry at 50000 seconds is not yet expired
-
-        // Test with entry well past TTL but within stale window
+        // Effective TTL 100s, stale window 1000s measured from expiry.
         let policy_short = TtlPolicy {
             min_ttl: 1,
             max_ttl: 100,
             negative_ttl: 60,
             serve_stale_enabled: true,
-            stale_ttl: Some(1000), // stale window extends beyond max_ttl
+            stale_ttl: Some(1000),
             stale_refresh_timeout_ms: 1800,
+            stale_response_ttl_secs: 30,
+            stale_failure_throttle_secs: 300,
             cname_ttl: 3600,
             respect_authoritative: true,
             wildcard_ttl: 3600,
             referral_ttl: 3600,
         };
+        let effective = Duration::from_secs(100);
 
-        let age_within_stale = Duration::from_secs(500); // expired (TTL 100) but within stale (1000)
-        let (can_serve, within_window) = policy_short.stale_status(age_within_stale);
-        assert!(can_serve); // serve_stale_enabled and age < stale_ttl: stale may be served
-        assert!(within_window); // within stale window
+        // Fresh entry (age 50 < effective 100): never stale.
+        let (can_serve, within_window) =
+            policy_short.stale_status(Duration::from_secs(50), effective);
+        assert!(!can_serve);
+        assert!(!within_window);
 
-        // With serve_stale_enabled = true
-        let (_can_serve, within_window) = policy_short.stale_status(age_within_stale);
+        // Expired 400s ago (age 500): within the 1000s stale window.
+        let (can_serve, within_window) =
+            policy_short.stale_status(Duration::from_secs(500), effective);
+        assert!(can_serve);
         assert!(within_window);
 
-        // Beyond stale window
-        let age_beyond_stale = Duration::from_secs(2000);
-        let (can_serve, within_window) = policy_short.stale_status(age_beyond_stale);
+        // Key regression check: age 1050 is past insert+window (100+1000)
+        // even though a from-insertion reading would also reject it; and
+        // age 1099 with effective 100 is 999s past expiry (still inside),
+        // which a from-insertion window of 1000 would wrongly reject.
+        let (can_serve, within_window) =
+            policy_short.stale_status(Duration::from_secs(1099), effective);
+        assert!(can_serve);
+        assert!(within_window);
+
+        // Beyond the stale window: 1900s past expiry.
+        let (can_serve, within_window) =
+            policy_short.stale_status(Duration::from_secs(2000), effective);
+        assert!(!can_serve);
+        assert!(!within_window);
+
+        // Hard cap: configured window above 604800s is clamped.
+        let mut capped = policy_short.clone();
+        capped.stale_ttl = Some(999_999);
+        assert_eq!(capped.max_stale_age(), Some(Duration::from_secs(604_800)));
+
+        // TTL=0 entries are never within the stale window.
+        let (can_serve, within_window) =
+            policy_short.stale_status(Duration::from_secs(500), Duration::ZERO);
         assert!(!can_serve);
         assert!(!within_window);
     }
@@ -1128,6 +1385,8 @@ mod tests {
             serve_stale_enabled: true,
             stale_ttl: Some(100), // Stale window extends beyond TTL
             stale_refresh_timeout_ms: 1800,
+            stale_response_ttl_secs: 30,
+            stale_failure_throttle_secs: 300,
             cname_ttl: 3600,
             respect_authoritative: true,
             wildcard_ttl: 3600,
@@ -1154,7 +1413,10 @@ mod tests {
         // Entry should be expired but served stale
         let served = cache.get(&key).expect("stale entry must be served");
         assert!(served.is_expired(cache.ttl_policy()));
-        let (can_serve, within_window) = cache.ttl_policy().stale_status(served.elapsed());
+        let (can_serve, within_window) = cache.ttl_policy().stale_status(
+            served.elapsed(),
+            Duration::from_secs(served.effective_ttl(cache.ttl_policy()) as u64),
+        );
         assert!(can_serve);
         assert!(within_window);
 
@@ -1173,6 +1435,8 @@ mod tests {
             serve_stale_enabled: false, // Disabled
             stale_ttl: Some(100),
             stale_refresh_timeout_ms: 1800,
+            stale_response_ttl_secs: 30,
+            stale_failure_throttle_secs: 300,
             cname_ttl: 3600,
             respect_authoritative: true,
             wildcard_ttl: 3600,
@@ -1208,8 +1472,10 @@ mod tests {
             max_ttl: 10,
             negative_ttl: 5,
             serve_stale_enabled: true,
-            stale_ttl: Some(20), // Short stale window
+            stale_ttl: Some(10), // Short stale window (from expiry)
             stale_refresh_timeout_ms: 1800,
+            stale_response_ttl_secs: 30,
+            stale_failure_throttle_secs: 300,
             cname_ttl: 3600,
             respect_authoritative: true,
             wildcard_ttl: 3600,
@@ -1276,6 +1542,8 @@ mod tests {
             serve_stale_enabled: true,
             stale_ttl: Some(100),
             stale_refresh_timeout_ms: 1800,
+            stale_response_ttl_secs: 30,
+            stale_failure_throttle_secs: 300,
             cname_ttl: 3600,
             respect_authoritative: true,
             wildcard_ttl: 3600,
@@ -1319,5 +1587,195 @@ mod tests {
         // Stale TTL is always 30 seconds
         let stale_records = entry.records_with_stale_ttl(&policy);
         assert_eq!(stale_records[0].ttl, 30);
+    }
+
+    fn backdated_entry(record_ttl: u32, age_secs: u64, is_negative: bool) -> DnsCacheEntry {
+        DnsCacheEntry {
+            records: vec![CachedRecord::from(Record::from_rdata(
+                "example.com.".parse().unwrap(),
+                record_ttl,
+                RData::A(A(Ipv4Addr::new(192, 0, 2, 1))),
+            ))],
+            original_ttl: record_ttl,
+            cached_at: SystemTime::now() - Duration::from_secs(age_secs),
+            dnssec_validated: false,
+            is_negative,
+            rcode: if is_negative { Some(3) } else { None },
+        }
+    }
+
+    // (iv) After max_stale (measured from expiry) the entry is a plain miss.
+    #[test]
+    fn test_rfc8767_beyond_max_stale_is_miss_never_stale() {
+        let mut policy = TtlPolicy::default();
+        policy.max_ttl = 3600;
+        policy.stale_ttl = Some(100); // 100s stale window from expiry
+        let cache = DnsCache::new(1000, 4, policy);
+
+        // Effective TTL 60s, inserted 1000s ago => 940s past expiry >> 100s.
+        let key = DnsCacheKey::simple("ancient.example.com", RecordType::A);
+        cache.insert(key.clone(), backdated_entry(60, 1000, false));
+
+        assert!(matches!(cache.lookup(&key), CacheLookup::Miss));
+        assert!(cache.get(&key).is_none());
+
+        // And 50s past expiry is still stale-eligible (window from expiry).
+        let key2 = DnsCacheKey::simple("recent.example.com", RecordType::A);
+        cache.insert(key2.clone(), backdated_entry(60, 110, false));
+        assert!(matches!(cache.lookup(&key2), CacheLookup::Stale(_)));
+    }
+
+    // (v) TTL=0 is never stored (positive or negative) and never served.
+    #[test]
+    fn test_rfc8767_ttl_zero_never_stored_or_served_stale() {
+        let cache = DnsCache::default();
+
+        let pos_key = DnsCacheKey::simple("zero.example.com", RecordType::A);
+        cache.insert(pos_key.clone(), backdated_entry(0, 0, false));
+        assert!(cache.get(&pos_key).is_none());
+        assert!(matches!(cache.lookup(&pos_key), CacheLookup::Miss));
+
+        let neg_key = DnsCacheKey::simple("zero-nx.example.com", RecordType::A);
+        let mut neg = backdated_entry(0, 0, true);
+        neg.records = Vec::new();
+        cache.insert(neg_key.clone(), neg);
+        assert!(cache.get(&neg_key).is_none());
+
+        let info = cache.size_info();
+        assert_eq!(info.positive_entries, 0);
+        assert_eq!(info.negative_entries, 0);
+        assert_eq!(info.negative_bytes, 0);
+    }
+
+    // (vii) 10000 random NXDOMAIN pollution stays under both ceilings,
+    // oldest entries are evicted first, and the cache stays healthy.
+    #[test]
+    fn test_negative_cache_pollution_10000_bounded_by_entries_and_bytes() {
+        let max_bytes = 512 * 50; // ~50 empty negative entries by weight
+        let config = NegativeCacheConfig {
+            max_entries: 1000,
+            max_memory_bytes: max_bytes,
+            max_negative_ttl: 0,
+        };
+        let cache = DnsCache::with_negative_cache_config(1000, 4, TtlPolicy::default(), config);
+
+        for i in 0..10_000 {
+            let key = DnsCacheKey::simple(&format!("pollute{i}.example.com"), RecordType::A);
+            let entry = DnsCacheEntry::new(Vec::new(), 300, false, true, Some(3));
+            cache.insert(key, entry);
+        }
+
+        let info = cache.size_info();
+        assert!(
+            info.negative_entries <= 1000,
+            "entry ceiling exceeded: {}",
+            info.negative_entries
+        );
+        assert!(
+            info.negative_bytes <= max_bytes as u64,
+            "byte ceiling exceeded: {} > {}",
+            info.negative_bytes,
+            max_bytes
+        );
+        assert!(info.negative_entries > 0, "some entries must remain");
+
+        // Oldest polluted key was evicted (FIFO); newest is present.
+        let oldest = DnsCacheKey::simple("pollute0.example.com", RecordType::A);
+        assert!(cache.get(&oldest).is_none(), "oldest entry must be evicted");
+        let newest = DnsCacheKey::simple("pollute9999.example.com", RecordType::A);
+        assert!(cache.get(&newest).is_some(), "newest entry must remain");
+
+        let stats = cache.stats();
+        assert!(stats.negative_evictions > 0, "evictions must be counted");
+
+        // Process stays healthy: fresh inserts/lookups still work.
+        let key = DnsCacheKey::simple("after-pollution.example.com", RecordType::A);
+        cache.insert(
+            key.clone(),
+            DnsCacheEntry::new(Vec::new(), 300, false, true, Some(3)),
+        );
+        assert!(cache.get(&key).is_some());
+    }
+
+    // Single-flight guard: exactly one leader per key at a time.
+    #[test]
+    fn test_refresh_single_flight_guard_one_leader_per_key() {
+        let cache = DnsCache::default();
+        let key = DnsCacheKey::simple("flight.example.com", RecordType::A);
+        let other = DnsCacheKey::simple("other.example.com", RecordType::A);
+
+        let guard = cache
+            .try_acquire_refresh(&key)
+            .expect("first caller leads the refresh");
+        assert!(cache.is_refresh_inflight(&key));
+        assert!(cache.try_acquire_refresh(&key).is_none());
+        assert!(cache.try_acquire_refresh(&other).is_some());
+
+        drop(guard);
+        assert!(!cache.is_refresh_inflight(&key));
+        assert!(cache.try_acquire_refresh(&key).is_some());
+    }
+
+    // Failure throttle: after a failed refresh the key is throttled for the
+    // configured window (default 300s); success clears the throttle.
+    #[test]
+    fn test_refresh_failure_throttle_and_success_clears() {
+        let cache = DnsCache::default();
+        let key = DnsCacheKey::simple("throttle.example.com", RecordType::A);
+
+        assert!(!cache.refresh_throttled(&key));
+        cache.record_refresh_failure(&key);
+        assert!(cache.refresh_throttled(&key));
+
+        let stats = cache.stats();
+        assert_eq!(stats.stale_refresh_fail, 1);
+        assert_eq!(stats.stale_refresh_ok, 0);
+
+        cache.record_refresh_success(&key);
+        assert!(!cache.refresh_throttled(&key));
+        let stats = cache.stats();
+        assert_eq!(stats.stale_refresh_ok, 1);
+    }
+
+    // Performance guard (no Criterion harness exists in this repo): measure
+    // the fresh cached-hit path in CI and assert a generous p99 bound.
+    // Run with --nocapture (see CI) to surface the measured values:
+    // FRESH_HIT_P99_MEASURED p50_us=.. p99_us=.. n=20000
+    #[test]
+    fn test_fresh_hit_p99_measurement() {
+        let cache = DnsCache::default();
+        let key = DnsCacheKey::simple("perf.example.com", RecordType::A);
+        cache.insert(
+            key.clone(),
+            DnsCacheEntry::new(Vec::new(), 3600, false, false, None),
+        );
+
+        // Warmup (untimed).
+        for _ in 0..1_000 {
+            assert!(cache.get(&key).is_some());
+        }
+
+        let n = 20_000usize;
+        let mut samples = Vec::with_capacity(n);
+        for _ in 0..n {
+            let start = Instant::now();
+            assert!(cache.get(&key).is_some());
+            samples.push(start.elapsed());
+        }
+        samples.sort();
+
+        let p50 = samples[n / 2];
+        let p99 = samples[(n as f64 * 0.99) as usize];
+        eprintln!(
+            "FRESH_HIT_P99_MEASURED p50_us={} p99_us={} n={}",
+            p50.as_micros(),
+            p99.as_micros(),
+            n
+        );
+        assert!(
+            p99 < Duration::from_millis(1),
+            "fresh-hit p99 regression: {}us >= 1000us",
+            p99.as_micros()
+        );
     }
 }

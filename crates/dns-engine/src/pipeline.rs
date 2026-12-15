@@ -137,15 +137,20 @@ impl Pipeline {
             }
         }
 
-        // Step 8: Cache the response
-        if policy.enable_cache && response.metadata.response_code == ResponseCode::NoError {
-            self.cache_response(&request, &response).await?;
-        }
+        // Step 8: Caching is owned by the resolver (including the RFC 8767
+        // stale-refresh store). The pipeline deliberately does not re-cache
+        // here: a stale-served response must never be re-inserted as a fresh
+        // entry, which would reset its expiry and defeat max_stale.
 
         Ok(QueryResult::Resolved(response))
     }
 
-    /// Check cache for existing response (RFC 8767 compliant)
+    /// Check cache for a fresh response. The fresh / stale / miss decision
+    /// comes solely from [`DnsCache::lookup`] (shared with the resolver):
+    /// fresh entries are served here with their remaining TTL; stale
+    /// entries fall through to the resolver, which attempts a bounded
+    /// upstream refresh first and only then serves stale (RFC 8767), so
+    /// the two paths can never diverge.
     async fn check_cache(
         &self,
         request: &Message,
@@ -161,7 +166,7 @@ impl Pipeline {
             question.unwrap().query_type,
         );
 
-        if let Some(entry) = self.cache.get(&key) {
+        if let dns_cache::CacheLookup::Fresh(entry) = self.cache.lookup(&key) {
             // Reconstruct response from cache
             let mut response =
                 Message::new(request.metadata.id, MessageType::Response, OpCode::Query);
@@ -169,22 +174,20 @@ impl Pipeline {
             response.metadata.message_type = MessageType::Response;
             response.metadata.recursion_desired = request.metadata.recursion_desired;
             response.metadata.recursion_available = true;
-            response.metadata.response_code = ResponseCode::NoError;
+            response.metadata.response_code = if entry.is_negative {
+                match entry.rcode {
+                    Some(3) => ResponseCode::NXDomain,
+                    _ => ResponseCode::NoError,
+                }
+            } else {
+                ResponseCode::NoError
+            };
 
             for q in request.queries.iter() {
                 response.add_query(q.clone());
             }
 
-            // Use appropriate TTL based on whether entry is fresh or stale
-            let records = if entry.is_expired(self.cache.ttl_policy()) {
-                // Stale entry - use stale TTL (RFC 8767)
-                entry.records_with_stale_ttl(self.cache.ttl_policy())
-            } else {
-                // Fresh entry - use remaining TTL
-                entry.records_with_ttl(self.cache.ttl_policy())
-            };
-
-            for record in records {
+            for record in entry.records_with_ttl(self.cache.ttl_policy()) {
                 response.add_answer(record);
             }
 
@@ -314,36 +317,6 @@ impl Pipeline {
         }
 
         Ok(None)
-    }
-
-    /// Cache a successful response
-    async fn cache_response(&self, request: &Message, response: &Message) -> Result<()> {
-        let question = request.queries.first();
-        if question.is_none() {
-            return Ok(());
-        }
-
-        let key = DnsCacheKey::simple(
-            &question.unwrap().name.to_string(),
-            question.unwrap().query_type,
-        );
-
-        let records: Vec<_> = response.answers.to_vec();
-        if records.is_empty() {
-            return Ok(());
-        }
-
-        let ttl = records.iter().map(|r| r.ttl).min().unwrap_or(3600);
-
-        let entry = dns_cache::DnsCacheEntry::new(
-            records, ttl, false, // dnssec_validated - would be set after DNSSEC validation
-            false, // is_negative
-            None,
-        );
-
-        self.cache.insert(key, entry);
-
-        Ok(())
     }
 
     /// Build a blocked response (NXDOMAIN)

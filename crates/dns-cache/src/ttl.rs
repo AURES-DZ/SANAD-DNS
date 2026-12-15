@@ -6,6 +6,11 @@
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, SystemTime};
 
+/// Hard upper bound for the serve-stale window (RFC 8767 §4: caches MUST NOT
+/// serve stale data beyond one week after expiry). Configured values above
+/// this cap are clamped to it in [`TtlPolicy::max_stale_age`].
+pub const MAX_STALE_HARD_CAP_SECS: u32 = 604_800;
+
 /// TTL Entry representing a cached item with expiration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TtlEntry {
@@ -68,12 +73,21 @@ pub struct TtlPolicy {
     pub negative_ttl: u32,
     /// Enable serve-stale (RFC 8767)
     pub serve_stale_enabled: bool,
-    /// Maximum stale TTL in seconds (how long to serve expired entries after TTL expiry)
-    /// When None, defaults to max_ttl for backward compatibility
+    /// Maximum stale window in seconds, measured from the moment the entry
+    /// expired (`cached_at + effective_ttl`), not from insertion. When None,
+    /// expired entries are never served stale. Values are hard-capped at
+    /// [`MAX_STALE_HARD_CAP_SECS`] (7 days, RFC 8767).
     pub stale_ttl: Option<u32>,
     /// Maximum time to wait for upstream refresh before serving stale (milliseconds)
     /// This implements the RFC 8767 "stale-while-revalidate" behavior
     pub stale_refresh_timeout_ms: u64,
+    /// TTL (seconds) stamped on records when stale data is served (RFC 8767
+    /// recommends a small clipped TTL so downstream caches do not hold the
+    /// stale data for long). Default 30.
+    pub stale_response_ttl_secs: u32,
+    /// Minimum interval (seconds) between upstream rechecks for the same key
+    /// after a failed stale refresh, preventing renewal storms. Default 300.
+    pub stale_failure_throttle_secs: u64,
     /// TTL for CNAME chains in seconds
     pub cname_ttl: u32,
     /// Respect authoritative TTL (don't override)
@@ -91,9 +105,11 @@ impl Default for TtlPolicy {
             max_ttl: 86400,    // 24 hours maximum
             negative_ttl: 300, // 5 minutes for negative responses
             serve_stale_enabled: true,
-            stale_ttl: Some(86400),         // 24 hours stale
+            stale_ttl: Some(86400), // 24 hours stale window from expiry
             stale_refresh_timeout_ms: 1800, // 1.8 seconds for upstream refresh
-            cname_ttl: 3600,                // 1 hour for CNAME
+            stale_response_ttl_secs: 30, // clipped TTL on stale-served records
+            stale_failure_throttle_secs: 300, // min 5 min between failed rechecks
+            cname_ttl: 3600,        // 1 hour for CNAME
             respect_authoritative: true,
             wildcard_ttl: 3600, // 1 hour for wildcard
             referral_ttl: 3600, // 1 hour for referrals
@@ -111,6 +127,8 @@ impl TtlPolicy {
             serve_stale_enabled: config.serve_stale_enabled,
             stale_ttl: config.stale_ttl,
             stale_refresh_timeout_ms: config.stale_refresh_timeout_ms,
+            stale_response_ttl_secs: config.stale_response_ttl_secs,
+            stale_failure_throttle_secs: config.stale_failure_throttle_secs,
             cname_ttl: config.cname_ttl,
             respect_authoritative: config.respect_authoritative,
             wildcard_ttl: config.wildcard_ttl,
@@ -127,8 +145,10 @@ impl TtlPolicy {
             max_ttl: 604800,    // 1 week
             negative_ttl: 3600, // 1 hour
             serve_stale_enabled: true,
-            stale_ttl: Some(604800), // 1 week stale
+            stale_ttl: Some(604800), // 1 week stale window from expiry (hard cap)
             stale_refresh_timeout_ms: 1800,
+            stale_response_ttl_secs: 30,
+            stale_failure_throttle_secs: 300,
             cname_ttl: 86400, // 1 day
             respect_authoritative: true,
             wildcard_ttl: 86400,
@@ -145,6 +165,8 @@ impl TtlPolicy {
             serve_stale_enabled: false,
             stale_ttl: None,
             stale_refresh_timeout_ms: 1800,
+            stale_response_ttl_secs: 30,
+            stale_failure_throttle_secs: 300,
             cname_ttl: 300, // 5 minutes
             respect_authoritative: true,
             wildcard_ttl: 300,
@@ -159,8 +181,10 @@ impl TtlPolicy {
             max_ttl: 10,     // 10 seconds
             negative_ttl: 5, // 5 seconds
             serve_stale_enabled: true,
-            stale_ttl: Some(30), // 30 seconds stale
+            stale_ttl: Some(30), // 30 seconds stale window from expiry
             stale_refresh_timeout_ms: 500,
+            stale_response_ttl_secs: 30,
+            stale_failure_throttle_secs: 60,
             cname_ttl: 10,
             respect_authoritative: false,
             wildcard_ttl: 10,
@@ -168,8 +192,16 @@ impl TtlPolicy {
         }
     }
 
-    /// Calculate effective TTL for a response
+    /// Calculate effective TTL for a response.
+    ///
+    /// A TTL of 0 is never clamped up: RFC 8767 (and RFC 2308 for negative
+    /// responses) forbid storing or serve-staling TTL=0 data, so callers
+    /// must treat an effective TTL of 0 as "do not cache".
     pub fn effective_ttl(&self, original_ttl: u32, is_negative: bool) -> u32 {
+        if original_ttl == 0 {
+            return 0;
+        }
+
         if is_negative {
             return self.negative_ttl.clamp(self.min_ttl, self.max_ttl);
         }
@@ -183,35 +215,53 @@ impl TtlPolicy {
 
     /// Get TTL for CNAME records
     pub fn cname_effective_ttl(&self, original_ttl: u32) -> u32 {
+        if original_ttl == 0 {
+            return 0;
+        }
         original_ttl.clamp(self.min_ttl, self.cname_ttl)
     }
 
     /// Get TTL for wildcard records
     pub fn wildcard_effective_ttl(&self, original_ttl: u32) -> u32 {
+        if original_ttl == 0 {
+            return 0;
+        }
         original_ttl.clamp(self.min_ttl, self.wildcard_ttl)
     }
 
     /// Get TTL for referral responses
     pub fn referral_effective_ttl(&self, original_ttl: u32) -> u32 {
+        if original_ttl == 0 {
+            return 0;
+        }
         original_ttl.clamp(self.min_ttl, self.referral_ttl)
     }
 
-    /// Check if stale serving is allowed for an expired entry
-    pub fn can_serve_stale(&self, entry_age: Duration) -> bool {
-        if !self.serve_stale_enabled {
-            return false;
-        }
-
-        if let Some(stale_ttl) = self.stale_ttl {
-            entry_age < Duration::from_secs(stale_ttl as u64)
-        } else {
-            false
-        }
+    /// Check if stale serving is allowed for an expired entry.
+    ///
+    /// `entry_age` is measured from insertion and `effective_ttl` is the
+    /// entry's effective TTL; the stale window is measured from expiry
+    /// (`entry_age - effective_ttl`), per RFC 8767. TTL=0 entries
+    /// (`effective_ttl == 0`) can never be served stale.
+    pub fn can_serve_stale(&self, entry_age: Duration, effective_ttl: Duration) -> bool {
+        let (can_serve, _) = self.stale_status(entry_age, effective_ttl);
+        can_serve
     }
 
-    /// Get maximum age for stale serving
+    /// Get the maximum stale window measured from expiry, hard-capped at
+    /// [`MAX_STALE_HARD_CAP_SECS`]. `None` means serve-stale is not configured.
     pub fn max_stale_age(&self) -> Option<Duration> {
-        self.stale_ttl.map(|s| Duration::from_secs(s as u64))
+        self.stale_ttl
+            .map(|s| Duration::from_secs(u64::from(s.min(MAX_STALE_HARD_CAP_SECS))))
+    }
+
+    /// TTL stamped on records served stale (default 30 when misconfigured as 0).
+    pub fn stale_response_ttl(&self) -> u32 {
+        if self.stale_response_ttl_secs == 0 {
+            30
+        } else {
+            self.stale_response_ttl_secs
+        }
     }
 
     /// Get the stale refresh timeout (RFC 8767 stale-while-revalidate)
@@ -221,12 +271,17 @@ impl TtlPolicy {
     }
 
     /// Check if stale serving is allowed for an expired entry (RFC 8767)
-    /// Returns (can_serve_stale, is_within_stale_window)
-    /// - can_serve_stale: true if stale serving is enabled and entry is within stale_ttl window
-    /// - is_within_stale_window: true if entry age is within stale_ttl (regardless of serve_stale_enabled)
-    pub fn stale_status(&self, entry_age: Duration) -> (bool, bool) {
-        let stale_ttl_duration = self.stale_ttl.map(|s| Duration::from_secs(s as u64));
-        let within_stale_window = stale_ttl_duration.is_some_and(|stale_ttl| entry_age < stale_ttl);
+    ///
+    /// Returns `(can_serve_stale, is_within_stale_window)` where the window
+    /// is measured from expiry: an entry inserted at T with effective TTL E
+    /// may be served stale only while `entry_age - E < max_stale_age`.
+    /// Fresh entries and TTL=0 entries are never within the stale window.
+    pub fn stale_status(&self, entry_age: Duration, effective_ttl: Duration) -> (bool, bool) {
+        let within_stale_window = effective_ttl > Duration::ZERO
+            && entry_age >= effective_ttl
+            && self
+                .max_stale_age()
+                .is_some_and(|max_stale| entry_age - effective_ttl < max_stale);
 
         let can_serve = self.serve_stale_enabled && within_stale_window;
         (can_serve, within_stale_window)
@@ -280,6 +335,15 @@ impl TtlManager {
     ) -> u32 {
         let mut ttl = record_ttl;
 
+        // TTL=0 must never be cached or serve-staled (RFC 8767 / RFC 2308);
+        // return 0 verbatim instead of clamping up to a minimum.
+        if ttl == 0 {
+            self.stats
+                .ttl_adjusted
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return 0;
+        }
+
         // Apply negative TTL if needed
         if is_negative {
             ttl = self.policy.effective_ttl(ttl, true);
@@ -310,9 +374,10 @@ impl TtlManager {
         }
     }
 
-    /// Check if an entry can be served stale
-    pub fn can_serve_stale(&self, entry_age: Duration) -> bool {
-        self.policy.can_serve_stale(entry_age)
+    /// Check if an entry can be served stale; the stale window is measured
+    /// from expiry (`entry_age - effective_ttl`).
+    pub fn can_serve_stale(&self, entry_age: Duration, effective_ttl: Duration) -> bool {
+        self.policy.can_serve_stale(entry_age, effective_ttl)
     }
 
     /// Get TTL statistics
@@ -419,6 +484,13 @@ mod tests {
         assert_eq!(policy.negative_ttl, 300);
         assert!(policy.serve_stale_enabled);
         assert_eq!(policy.stale_ttl, Some(86400));
+        assert_eq!(policy.stale_response_ttl_secs, 30);
+        assert_eq!(policy.stale_failure_throttle_secs, 300);
+        assert_eq!(
+            policy.max_stale_age(),
+            Some(Duration::from_secs(86400)),
+            "default stale window is 86400s measured from expiry"
+        );
     }
 
     #[test]
@@ -427,11 +499,14 @@ mod tests {
 
         // Positive response
         assert_eq!(policy.effective_ttl(3600, false), 3600);
-        assert_eq!(policy.effective_ttl(0, false), policy.min_ttl);
+        // TTL=0 is never clamped up: it means "do not cache" (RFC 8767).
+        assert_eq!(policy.effective_ttl(0, false), 0);
         assert_eq!(policy.effective_ttl(100000, false), policy.max_ttl);
 
-        // Negative response
-        assert_eq!(policy.effective_ttl(0, true), policy.negative_ttl);
+        // Negative response keeps the configured negative TTL for TTL>0,
+        // while TTL=0 stays 0 so it is never stored (RFC 2308).
+        assert_eq!(policy.effective_ttl(3600, true), policy.negative_ttl);
+        assert_eq!(policy.effective_ttl(0, true), 0);
     }
 
     #[test]
@@ -467,7 +542,7 @@ mod tests {
         assert_eq!(adjusted, 3600);
 
         let adjusted = manager.adjust_ttl(0, false, Some(RecordType::A));
-        assert_eq!(adjusted, 1); // min_ttl
+        assert_eq!(adjusted, 0); // TTL=0 stays 0: never cached (RFC 8767)
 
         let adjusted = manager.adjust_ttl(100000, false, Some(RecordType::A));
         assert_eq!(adjusted, 86400); // max_ttl
@@ -492,9 +567,34 @@ mod tests {
     #[test]
     fn test_can_serve_stale() {
         let manager = TtlManager::new(TtlPolicy::default());
+        // Effective TTL 3600s; default stale window 86400s from expiry.
+        let effective = Duration::from_secs(3600);
 
-        assert!(manager.can_serve_stale(Duration::from_secs(100)));
-        assert!(!manager.can_serve_stale(Duration::from_secs(100000)));
+        // Fresh entry: not stale yet.
+        assert!(!manager.can_serve_stale(Duration::from_secs(100), effective));
+        // Expired 100s ago: within the stale window.
+        assert!(manager.can_serve_stale(Duration::from_secs(3700), effective));
+        // Expired long past the window (age 100000s = 96400s past expiry).
+        assert!(!manager.can_serve_stale(Duration::from_secs(100000), effective));
+        // TTL=0 entries can never be served stale.
+        assert!(!manager.can_serve_stale(Duration::from_secs(100), Duration::ZERO));
+    }
+
+    #[test]
+    fn test_max_stale_hard_cap() {
+        let mut policy = TtlPolicy::default();
+        policy.stale_ttl = Some(999_999_999);
+        assert_eq!(
+            policy.max_stale_age(),
+            Some(Duration::from_secs(MAX_STALE_HARD_CAP_SECS))
+        );
+
+        policy.stale_ttl = Some(100);
+        assert_eq!(policy.max_stale_age(), Some(Duration::from_secs(100)));
+
+        policy.stale_ttl = None;
+        assert_eq!(policy.max_stale_age(), None);
+        assert!(!policy.can_serve_stale(Duration::from_secs(3700), Duration::from_secs(3600)));
     }
 
     #[test]

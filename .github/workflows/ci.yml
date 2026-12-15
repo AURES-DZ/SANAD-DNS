@@ -81,7 +81,7 @@ jobs:
 
       - name: Run tests
         if: matrix.target == 'x86_64-unknown-linux-gnu'
-        run: cargo test --verbose --target ${{ matrix.target }} --release --workspace --lib
+        run: cargo test --verbose --target ${{ matrix.target }} --release --workspace --lib -- --nocapture
 
       - name: Run doc tests
         if: matrix.target == 'x86_64-unknown-linux-gnu'

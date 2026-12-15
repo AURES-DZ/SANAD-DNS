@@ -892,6 +892,14 @@ fn default_stale_refresh_timeout_ms() -> u64 {
     1800
 }
 
+fn default_stale_response_ttl_secs() -> u32 {
+    30
+}
+
+fn default_stale_failure_throttle_secs() -> u64 {
+    300
+}
+
 fn default_cname_ttl() -> u32 {
     3600
 }
@@ -905,7 +913,7 @@ fn default_referral_ttl() -> u32 {
 }
 
 /// TTL and serve-stale policy configuration (RFC 8767)
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TtlPolicyConfig {
     /// Minimum TTL to enforce (seconds)
@@ -920,14 +928,22 @@ pub struct TtlPolicyConfig {
     /// Enable serve-stale (RFC 8767)
     #[serde(default = "default_true")]
     pub serve_stale_enabled: bool,
-    /// Maximum stale TTL in seconds (how long to serve expired entries after TTL expiry)
-    /// When None, defaults to max_ttl for backward compatibility
+    /// Maximum stale window in seconds, measured from expiry (insert +
+    /// effective TTL), not from insertion. Hard-capped at 604800s (7 days)
+    /// in dns-cache. When None, expired entries are never served stale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale_ttl: Option<u32>,
     /// Maximum time to wait for upstream refresh before serving stale (milliseconds)
     /// This implements the RFC 8767 "stale-while-revalidate" behavior
     #[serde(default = "default_stale_refresh_timeout_ms")]
     pub stale_refresh_timeout_ms: u64,
+    /// TTL (seconds) stamped on records served stale (clipped; default 30)
+    #[serde(default = "default_stale_response_ttl_secs")]
+    pub stale_response_ttl_secs: u32,
+    /// Minimum seconds between upstream rechecks for the same key after a
+    /// failed stale refresh (default 300)
+    #[serde(default = "default_stale_failure_throttle_secs")]
+    pub stale_failure_throttle_secs: u64,
     /// TTL for CNAME chains in seconds
     #[serde(default = "default_cname_ttl")]
     pub cname_ttl: u32,
@@ -940,6 +956,28 @@ pub struct TtlPolicyConfig {
     /// TTL for referral responses
     #[serde(default = "default_referral_ttl")]
     pub referral_ttl: u32,
+}
+
+// Manual Default mirroring the serde field defaults (and dns-cache's
+// TtlPolicy::default()), like RateLimitConfig above: the derived Default
+// would zero every numeric field and silently disable serve-stale timers.
+impl Default for TtlPolicyConfig {
+    fn default() -> Self {
+        Self {
+            min_ttl: default_min_ttl(),
+            max_ttl: default_max_ttl(),
+            negative_ttl: default_negative_ttl(),
+            serve_stale_enabled: true,
+            stale_ttl: Some(86400),
+            stale_refresh_timeout_ms: default_stale_refresh_timeout_ms(),
+            stale_response_ttl_secs: default_stale_response_ttl_secs(),
+            stale_failure_throttle_secs: default_stale_failure_throttle_secs(),
+            cname_ttl: default_cname_ttl(),
+            respect_authoritative: true,
+            wildcard_ttl: default_wildcard_ttl(),
+            referral_ttl: default_referral_ttl(),
+        }
+    }
 }
 
 /// Negative cache ceiling configuration
@@ -992,6 +1030,13 @@ mod tests {
         assert_eq!(cfg.max_ttl, 86400);
         assert_eq!(cfg.negative_ttl, 300);
         assert_eq!(cfg.stale_refresh_timeout_ms, 1800);
+        assert_eq!(cfg.stale_response_ttl_secs, 30);
+        assert_eq!(cfg.stale_failure_throttle_secs, 300);
+        // Programmatic Default mirrors the serde defaults.
+        let cfg = TtlPolicyConfig::default();
+        assert_eq!(cfg.stale_response_ttl_secs, 30);
+        assert_eq!(cfg.stale_failure_throttle_secs, 300);
+        assert_eq!(cfg.min_ttl, 1);
         assert_eq!(cfg.cname_ttl, 3600);
         assert_eq!(cfg.wildcard_ttl, 3600);
         assert_eq!(cfg.referral_ttl, 3600);

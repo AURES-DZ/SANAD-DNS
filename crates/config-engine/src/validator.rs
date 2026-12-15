@@ -458,6 +458,15 @@ impl ConfigValidator {
             )
             .into());
         }
+        if ttl.stale_response_ttl_secs == 0 {
+            return Err(ConfigError::InvalidValue(
+                "dns.ttl_policy.stale_response_ttl_secs cannot be 0".into(),
+            )
+            .into());
+        }
+        // stale_failure_throttle_secs may be 0 (throttle disabled). The
+        // stale window itself is hard-capped at 604800s inside dns-cache,
+        // so over-cap stale_ttl values are clamped there, not rejected.
         if let Some(stale_ttl) = ttl.stale_ttl {
             if stale_ttl < ttl.min_ttl {
                 return Err(ConfigError::InvalidValue(
