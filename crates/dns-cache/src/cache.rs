@@ -395,8 +395,10 @@ impl DnsCache {
 
     /// Lookup a key in the cache
     pub fn get(&self, key: &DnsCacheKey) -> Option<DnsCacheEntry> {
-        // Check negative cache first
-        if let Some(entry) = self.negative_cache.get(key) {
+        // Check negative cache first. Clone the entry out of the DashMap
+        // ref before removing it below: holding the ref keeps the shard
+        // locked, and remove() on the same shard would deadlock.
+        if let Some(entry) = self.negative_cache.get(key).map(|entry| entry.clone()) {
             if !entry.is_expired(&self.ttl_policy) {
                 self.stats
                     .negative_hits
@@ -404,7 +406,7 @@ impl DnsCache {
                 self.stats
                     .hits
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                return Some(entry.clone());
+                return Some(entry);
             } else {
                 // Expired negative entry - remove it
                 self.negative_cache.remove(key);
