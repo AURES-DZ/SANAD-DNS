@@ -133,8 +133,11 @@ impl ConfigLoader {
             enable_dnssec: dns.enable_dnssec.unwrap_or(false),
             dnssec_validation_mode: DnssecValidationMode::None,
             enable_doh: true,
+            doh: DohConfig::default(),
             enable_dot: true,
+            dot: DotConfig::default(),
             enable_doq: true,
+            doq: DoqConfig::default(),
             enable_dnscrypt: false,
             ratelimit: dns.ratelimit.map(|r| RateLimitConfig {
                 queries_per_sec: r.interval.unwrap_or(1000) as u32,
