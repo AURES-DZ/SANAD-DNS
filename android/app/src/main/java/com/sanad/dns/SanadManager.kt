@@ -113,6 +113,27 @@ class SanadManager(private val context: Context) : LifecycleObserver {
     }
 
     /**
+     * Blocking variant for the VPN packet loop (SanadVpnService), which already
+     * runs on a background IO thread and must not suspend per packet.
+     *
+     * Must only be called from a background thread: the JNI call blocks until
+     * the Rust engine answers (including any upstream query).
+     *
+     * Returns `null` when the native library is not loaded, the engine handle
+     * is 0, or JNI threw. Note the Rust JNI also returns an *empty* byte array
+     * on engine-not-ready / DNS parse / processing errors; callers must treat
+     * empty as failure (DnsPacketProcessor maps it to ENGINE_EMPTY_RESPONSE).
+     */
+    fun processQueryBlocking(queryBytes: ByteArray, clientIp: String, protocol: Int): ByteArray? {
+        return try {
+            sanadCore.processQuery(queryBytes, clientIp, protocol)
+        } catch (e: Throwable) {
+            Log.e(TAG, "processQueryBlocking failed", e)
+            null
+        }
+    }
+
+    /**
      * Get engine statistics
      */
     suspend fun getStats(): EngineStats? {

@@ -385,6 +385,13 @@ jobs:
             -keyalg RSA -keysize 2048 -validity 10000 \
             -dname "CN=SANAD-DNS CI, OU=Development, O=SANAD-DNS, C=DZ"
 
+      # JVM unit tests for the VPN packet processor (DnsPacketProcessorTest):
+      # pure-Kotlin packet parsing/routing with a fake engine. No device or
+      # emulator is involved and no real-device behaviour is claimed.
+      - name: Run Android JVM unit tests (packet processor)
+        working-directory: android
+        run: gradle testDebugUnitTest --no-daemon --stacktrace
+
       - name: Build Debug APK
         working-directory: android
         run: |
