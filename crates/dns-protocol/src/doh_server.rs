@@ -361,58 +361,80 @@ mod tests {
     use tokio::net::TcpStream;
     use tokio_rustls::rustls::{Certificate, ClientConfig, PrivateKey, RootCertStore, ServerName};
 
-    // Test-only self-signed certificate for "localhost" (SAN DNS:localhost,
-    // CA:TRUE, valid 2024-01-01..2036-01-01), embedded with the same PEM test
-    // pattern as the DoT/DoQ server tests so a real TLS client can verify
-    // this server through a root store.
+    // Test-only CA + server certificate chain for "localhost"
+    // (EE: SAN DNS:localhost, CA:FALSE, EKU serverAuth, signed by the CA;
+    // both valid 2024-01-01..2036-01-01), embedded with the same PEM test
+    // pattern as the DoT/DoQ server tests. The EE certificate must not be
+    // a CA certificate (webpki rejects CaUsedAsEndEntity), so the client
+    // trusts the CA through a root store and the server presents EE+CA.
+    const TEST_CA_CERT_PEM: &str = r#"-----BEGIN CERTIFICATE-----
+MIIDJDCCAgygAwIBAgIUYvnsNa9sJGfmU36cTL/u13D6vhEwDQYJKoZIhvcNAQEL
+BQAwGDEWMBQGA1UEAwwNU0FOQUQgVGVzdCBDQTAeFw0yNDAxMDEwMDAwMDBaFw0z
+NjAxMDEwMDAwMDBaMBgxFjAUBgNVBAMMDVNBTkFEIFRlc3QgQ0EwggEiMA0GCSqG
+SIb3DQEBAQUAA4IBDwAwggEKAoIBAQDDcOHb25woYPFCxAWpBPn9yB0xvVYhcI+e
+072G/91MTgVgTG9tFo7HAKzxbhmvf+OsI4Pl1DUWigVrl9hZFI0L0V46+oHW5eDQ
+QUq7ZooGV61J0F3n9LNXId/y9vEWBwjXNAHjQOwVSZi1KBPq4/TwbyOnaGALAeRa
+PCpzwkTpJrh2QdBzI2fu2DM0FouSxpT2paYJncgGUMlPijeb+pEoiHyLc9Kez5jI
+3oBeUHdDkKd2xCk2hvoUSy0E7qG7lm2b9EBS95qkLyPooRflOM2T0JO7H4fk9cao
+LCee66BnvfGoyj3Demn3Mti54061LqR4Ck/aye3hNtY9Tm1jS5TtAgMBAAGjZjBk
+MBIGA1UdEwEB/wQIMAYBAf8CAQAwDgYDVR0PAQH/BAQDAgEGMB0GA1UdDgQWBBRj
+d406tWVAC/PRiDd6WiA/INApkDAfBgNVHSMEGDAWgBRjd406tWVAC/PRiDd6WiA/
+INApkDANBgkqhkiG9w0BAQsFAAOCAQEALIG15SkGVs8JxHS9q9cPaaOuN+I77jsK
+Xaa+5L8P4/PNNvvYymeE1kWkkwzWxltARU6Ns37f9yqH0HL1wLI+oSalqJyo42CD
+WQAdT2HYgnswnm+3lVTs0t07kRb4ON2Jzle1JE84oSO5YjsFE6IPGcj24D28ZcO1
+UFNnS0/2ylGNSIFP3Ti7gxIOvzNHr6zRxQU38nBdeMxnP4V88pXwcO3ZwOaABNb0
+CUnhuNRwFtD7nBPlsX+4LCgJaQ2zWSORgLys5oSlKC3VkLpEVnq5+YtSRQ03E5YX
+uw88Fhse95loVxKYpBBjq74RHb+epNscedJTpV8WR3Mwjx492KQnPQ==
+-----END CERTIFICATE-----"#;
+
     const TEST_CERT_PEM: &str = r#"-----BEGIN CERTIFICATE-----
-MIIDRjCCAi6gAwIBAgIUeGfJxafxCV2Nj4U3HvORyylV4g4wDQYJKoZIhvcNAQEL
-BQAwFDESMBAGA1UEAwwJbG9jYWxob3N0MB4XDTI0MDEwMTAwMDAwMFoXDTM2MDEw
-MTAwMDAwMFowFDESMBAGA1UEAwwJbG9jYWxob3N0MIIBIjANBgkqhkiG9w0BAQEF
-AAOCAQ8AMIIBCgKCAQEAtcNYEoFrvOzvmKwoeMGksbPBz5LiSDfG2dyILl1YsCPY
-D5rNOZ16+eHaHtA6qZqra29rqgRCIqR8jvBSAg/xJyL8axAcL00gWPEx7fhvgCzB
-N3cvderdNTeJUjsl8/ls31svMRryXDu+uGiNe0GLX+jR/qd76hIJKEygJVbTo6rN
-f2T2ArCu+vXUrzxe41356MwN4xdSRumHw8oO72X57hdWS14tEyhCVJ6nMPhrubpd
-LOJ+0yR+Km2hOzHS6gq7TfZQSwPh8mkzkKu37aHoH25np07hSk1C8Sq7xkZt5qYn
-2eQ7zSlJE32ZOTa4DMbqY7VOqbM4fh6bhsy6fqyIIQIDAQABo4GPMIGMMBQGA1Ud
-EQQNMAuCCWxvY2FsaG9zdDAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIB
-pjATBgNVHSUEDDAKBggrBgEFBQcDATAdBgNVHQ4EFgQUXZH735DhQz40R0FTkGdR
-CchDl/8wHwYDVR0jBBgwFoAUXZH735DhQz40R0FTkGdRCchDl/8wDQYJKoZIhvcN
-AQELBQADggEBALQxe0Ns8pkMP/JUq225TfzGEBDTWlc0PMeNB2DOqp+TFuuEVMUm
-qNOZ1uxq0f9CsR3FGjXOy6jk/KWd8SE7D8zxx6411f0pqM1CLJJE+evWPR5IjIfB
-BfMS49nl5YyXWuYjp2IcmrRhHFeha4Cit7E6Vyo0/mt9ChDgY6odZMZ7Ia0i58YS
-MMaD2GLubkLlYUXz13JyqvLHhYuOQ0btFmFKafgwujaRkKGz1H61ByuWxt8RpBBO
-SP/MNsEExR+x+uHvM1JjroIeZh32CVQgic1iT4/Me4pzupIpv51r+z/7mGfyV7IM
-Xeod7IAq7uhscNjK2AqSaQHB8AlGd5mxHlk=
+MIIDRzCCAi+gAwIBAgIUKEGv0dgaI1jeV8Q4bXd+GwwiHwswDQYJKoZIhvcNAQEL
+BQAwGDEWMBQGA1UEAwwNU0FOQUQgVGVzdCBDQTAeFw0yNDAxMDEwMDAwMDBaFw0z
+NjAxMDEwMDAwMDBaMBQxEjAQBgNVBAMMCWxvY2FsaG9zdDCCASIwDQYJKoZIhvcN
+AQEBBQADggEPADCCAQoCggEBAMO1M4PMeopq73aIiNp94VeNEwAnRh4hpDAIMuqC
+F535JCK9NKSfxhclLRJq+qKJxGlxpS4BRzQZqnaE89Tl9ascYYResBbqyWe35aP+
+wPuDX/iKykVDmxLRJfSTrBWQvpsWpNANv0JpOPRFePFiJ074ocxHJVOoR8D29/aW
+6UJFra3BSCI7dzutuN1qHW/lC6lDQA6EC9z1tY9KYpAx+upu5CfZb1RYRNa9NFvH
+O6vujBALIejQkcDFuqfqr3RiPAJG5sHTnnBs+jzNoqbuf3r5vOKJSDubnBIYWz/L
+etBFJlfnkpbmDLaHCw8NtJMIWRXtGoGGnJf7Idaa5qQsYpcCAwEAAaOBjDCBiTAU
+BgNVHREEDTALgglsb2NhbGhvc3QwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMC
+BaAwEwYDVR0lBAwwCgYIKwYBBQUHAwEwHQYDVR0OBBYEFAQcdsw9/dnZXK9FS6WF
+oY55Z//3MB8GA1UdIwQYMBaAFGN3jTq1ZUAL89GIN3paID8g0CmQMA0GCSqGSIb3
+DQEBCwUAA4IBAQCeEMSBgoo4nibB1NW7xJ+WFJ57qbmsVKpG8c1t+/NL4CE9xvuz
+brpXyVkmo2Z/2dQ2zPw6rFbmHY82hkBvVCl2SmMZ3L46yGkq7bSulQ5RZ1YzTXKv
+iZw2H0mx7SbmXJTeeJnvoGJx6rMI+OltEw0Z/uvDgzfDNn8UVWu1UsPgHRVUoXI8
+prslr7T2oyR7wSbGwfyKtzPdtQDoIdCAdivy1uOySLF12ggSknvIb9PS3jltpBrC
+VfQMVY0JZ8q0vQ1cy2HNRs6Qo6aQVefay8q+InxzbGP0VIdqyNCGyTKFMxeg025U
+PUK22RfkOa5Er3u+c5QKY9WYIG6B1Eh5ouDE
 -----END CERTIFICATE-----"#;
 
     const TEST_KEY_PEM: &str = r#"-----BEGIN PRIVATE KEY-----
-MIIEvwIBADANBgkqhkiG9w0BAQEFAASCBKkwggSlAgEAAoIBAQC1w1gSgWu87O+Y
-rCh4waSxs8HPkuJIN8bZ3IguXViwI9gPms05nXr54doe0Dqpmqtrb2uqBEIipHyO
-8FICD/EnIvxrEBwvTSBY8THt+G+ALME3dy916t01N4lSOyXz+WzfWy8xGvJcO764
-aI17QYtf6NH+p3vqEgkoTKAlVtOjqs1/ZPYCsK769dSvPF7jXfnozA3jF1JG6YfD
-yg7vZfnuF1ZLXi0TKEJUnqcw+Gu5ul0s4n7TJH4qbaE7MdLqCrtN9lBLA+HyaTOQ
-q7ftoegfbmenTuFKTULxKrvGRm3mpifZ5DvNKUkTfZk5NrgMxupjtU6pszh+HpuG
-zLp+rIghAgMBAAECggEAIwqv0FOErJXmREIOhGdaw8qixwyrlN4x9z75vyyOZFjo
-tutyfNTUSFgHN/EPmjKgMTR4Jn0vLeQVwm3o9Y5SwOeRD+f5cxIUtij75gPDJUwb
-jQCslPhsYK3eCs0t7jkMSQxYjwhBqM/43y8C9bwHbXxifcyWymPjQZJyPnickT0R
-ZfbN8TbtRrAQyStcGMZrBXeie+JwLgBS2Br1MlQMwPc6YvOOyvQctyiy31X/iJZ8
-qXdw0I1dZGoTEenMu3Rf9D2Lpkdj0pINpSp2YDP08P8t54s9ktHRpqjcUUiWD1GZ
-1FGeBgx8iRnNbITAaFA+MKF67hDTTUaeFfmpdy4UBQKBgQDrf8a6B+JRildIEmBN
-pPLSLBDledtGMiP5234pm9qY1lww0ICSqzqf2vemBl0QNyJy3LQOJG1Cy9tMqIMf
-JDWDwZgGA8Fafx9TAHt2nJcORY/0tEs7QroZR0S5AHRFwkOwNWJC2uVE5KZKJ1aB
-UqPH6AGgxC0olVHTy3l6rS+adQKBgQDFlgfpFD37LdcipR0AFagz0g2g6ANJw4Cf
-W/A57tL/SiwwUkHrGPSi/c9s/3PLV5kR+JvY1QwJspOoZoPLnt4g/WHiPRunu5/8
-CytGZ2jU1lX+jVa1Ya9y0YuLGERqP1l7wJTJ3DIQGFLWkVUzWN+gy+TNYIgYluOY
-+KBr+gAJfQKBgQC31Hh2Qy1BZXIYim+ubHI36boOx36JXx6CLfpf1I9g+wPf/wI+
-e3c5zZ2/dfwzajZz3yCWYY0AtU0sm+Yu6v7zKK3ZFBlc4Rq8mgXGYxnvRBHJfOu1
-CLNohB97IoWg5rIb3LAla+XIT4wXGnoGXVIH/G0456owoc7MO2tKfeJI+QKBgQCL
-A1SLcxdsikLreBmgPpx54RZ/l90AX9E1zXyFdfbzcB8I3EbOfl9X8ZSnjk7MyNPE
-JhKYCsSOahqjB4VAlISZ10uv3eiAKWyU6tLGlOjXnfkgwBY6RQEomi9AbJFt4yY1
-ADhukUKTullF5zh3iNbFjc5rhLgb/MUikgJkFZ9DDQKBgQDq9ruuL4Cq2Hla6+U8
-U6y4Eb5NcVAo+trlcmDdp3pcwWdgml+ciTsg6eC/Akkn70Z8cp3pUPXZVMp97+Oh
-N6D/3vXSK887lHaOMPbs2QeG0EB2bzvII/diMtTJMUQ9OHorgwMyczObObpjCKsP
-+7jN7slCNocH+I3gl9tc77xhNA==
+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDDtTODzHqKau92
+iIjafeFXjRMAJ0YeIaQwCDLqghed+SQivTSkn8YXJS0SavqiicRpcaUuAUc0Gap2
+hPPU5fWrHGGEXrAW6slnt+Wj/sD7g1/4ispFQ5sS0SX0k6wVkL6bFqTQDb9CaTj0
+RXjxYidO+KHMRyVTqEfA9vf2lulCRa2twUgiO3c7rbjdah1v5QupQ0AOhAvc9bWP
+SmKQMfrqbuQn2W9UWETWvTRbxzur7owQCyHo0JHAxbqn6q90YjwCRubB055wbPo8
+zaKm7n96+bziiUg7m5wSGFs/y3rQRSZX55KW5gy2hwsPDbSTCFkV7RqBhpyX+yHW
+muakLGKXAgMBAAECggEAF8e+zgxcn3vFmSZCACU86myD8IgqfE141oqd1TegMwaA
+84+rWTg+KQslYjre4D0pQT7D5BvXpmcFUDLGMLUN7ZAcm/79b+tw3vTOJz00qdsZ
+dZPiZsQuOv0a8DsOtULJ8QJcCG6DMkii2QZQCdSeviPL/+HCkVsTTPPgHCB+O2+7
+06m9LHz0k6mDhFBh5+fkOqamD/SdK99pCq6DpEXvxTTbDDVXjcrDtbGe56mAZei9
+P1ATfwqIOA6Esx8olSJ8CCnehWBUbqiG1Lq/7xc/yhSpwNcDmcCpMwQVeGtLk6SB
+cgaf/1gYuiCFHJ24fXjKI4wG0er5EkgktmhikzwQgQKBgQD/i2m1PRfuBc9VRoQR
+GgT+lYYh11Hk9G1WhpI6vcWpX1uUz73xgBW8CSrCtz8AzqHQdHOTs8HyVgYLPv8/
+948r/aUm4s/d9l75kdrQJMBJG7DwQlkzpjrfPqBZ54DzX8z6YsZ/KZxwHqoQD6TH
+D8mcydLWswp7fTq09CmdtUleIQKBgQDEDn0uRD94TXDFhArGWiWHIkM2vD4jjKML
+qY5ahnC7Zl1OESKM1m+JBibGIKaTOWs8UvX0+oFTqK8HrTSG0TAJvT8ZdTj4+0GV
+V0sOXzsACxYu7UYei8SkcoOVhyilWV0RlGKG8arSreXKt/6c9LoWMR1syRc9lu4Q
+Y78oMqz5twKBgQDvBATBQf1J4iFEz4njPQUC4fPtXyn4Di7eSUwoqSth+hD8pTox
+0e2CTMi0CxVgueRbxy/7LJzw/0jz595yhChjqwB32Jk4MKIwqB2TpWw8dSwP7N7m
+EkrqV/c/X+sat7ZPU2f5tH/f1q6WCyvCDKA0iAkuS5Q4YK8yZVUvb0rKQQKBgBW2
+bRKkqErQeL7HItJYxXMzzjHPoyoYty3hd0x7Oxzl90tgBm2Gig+oyL6Eey4u27tw
+jKC25X+4XLoC6qBLpoBNnyFYpBie6uJ5KmzLCyO0Fp7X1D4pyHtV21DCCTRWs0Hx
+JwA+32Y5sAtFWUNUrw8qHVIg6xv9DRxvj4oKIrH9AoGAVdvlEmTN4J6mK52shLPX
+5+jxrG38cRJrVaC9DlW/B8TBW8zds0D4gqehioT70/BV1mVRSvSf0Qeq208Rz8qS
+jG1Iutj+OSIe2Ps4vw2KGI/N70INtQpoRvrUkLoA5byPgoQxbQLu59jyrfd6XjXp
+HYSgeRujTxTyhqur7chF8RQ=
 -----END PRIVATE KEY-----"#;
 
     fn pem_to_der(pem: &str, begin_marker: &str, end_marker: &str) -> Vec<u8> {
@@ -439,6 +461,11 @@ N6D/3vXSK887lHaOMPbs2QeG0EB2bzvII/diMtTJMUQ9OHorgwMyczObObpjCKsP
             "-----BEGIN CERTIFICATE-----",
             "-----END CERTIFICATE-----",
         );
+        let ca_der = pem_to_der(
+            TEST_CA_CERT_PEM,
+            "-----BEGIN CERTIFICATE-----",
+            "-----END CERTIFICATE-----",
+        );
         let key_der = pem_to_der(
             TEST_KEY_PEM,
             "-----BEGIN PRIVATE KEY-----",
@@ -448,7 +475,10 @@ N6D/3vXSK887lHaOMPbs2QeG0EB2bzvII/diMtTJMUQ9OHorgwMyczObObpjCKsP
         let tls_config = ServerConfig::builder()
             .with_safe_defaults()
             .with_no_client_auth()
-            .with_single_cert(vec![Certificate(cert_der)], PrivateKey(key_der))
+            .with_single_cert(
+                vec![Certificate(cert_der), Certificate(ca_der)],
+                PrivateKey(key_der),
+            )
             .unwrap();
 
         Arc::new(tls_config)
@@ -544,7 +574,7 @@ N6D/3vXSK887lHaOMPbs2QeG0EB2bzvII/diMtTJMUQ9OHorgwMyczObObpjCKsP
         let mut roots = RootCertStore::empty();
         roots
             .add(&Certificate(pem_to_der(
-                TEST_CERT_PEM,
+                TEST_CA_CERT_PEM,
                 "-----BEGIN CERTIFICATE-----",
                 "-----END CERTIFICATE-----",
             )))
