@@ -1,7 +1,29 @@
 //! API Middleware
+//!
+//! Two layers protect the management API:
+//!
+//! - CORS (`cors_layer_from_config`): disabled by default, deny-all unless
+//!   explicit origins are configured. Unchanged by authentication.
+//! - Bearer auth (`require_bearer_auth`): when `http.apiToken` is set in
+//!   configuration, every non-public route requires a matching
+//!   `Authorization: Bearer <token>` header and is rejected with `401`
+//!   before its handler runs. When no token is configured, the middleware
+//!   passes requests through unchanged — that backward-compatible default
+//!   stays restricted by the loopback bind default in
+//!   `HttpConfig::default` and by CORS being denied by default. Remote
+//!   access must never be opened without setting a token.
 
-use axum::http::HeaderValue;
+use axum::{
+    body::Body,
+    extract::State,
+    http::{header, HeaderValue, Request, StatusCode},
+    middleware::Next,
+    response::{IntoResponse, Response},
+    Json,
+};
 use config_engine::HttpConfig;
+use std::sync::Arc;
+use subtle::ConstantTimeEq;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 /// Creates a CORS layer from HTTP configuration.
@@ -34,22 +56,69 @@ pub fn cors_layer_from_config(config: &HttpConfig) -> CorsLayer {
     }
 }
 
-/// Middleware placeholder for future JWT/cookie authentication.
-/// Currently a stub - authentication will be implemented in a separate step.
-pub struct Middleware {
-    // TODO: Add fields for JWT validation, cookie parsing, etc.
-}
+/// Bearer-token authentication middleware.
+///
+/// Applied to the protected routes (everything under `/api/v1` except the
+/// public `/health` exception; see `routes::create_routes`). The expected
+/// token comes from `HttpConfig::api_token`:
+///
+/// - No token configured (`None`): request passes through unchanged. This
+///   preserves the pre-auth behavior exactly and remains restricted by the
+///   defaults documented at the top of this module (loopback bind, CORS
+///   denied). It never widens access.
+/// - Token configured: the request must carry `Authorization: Bearer
+///   <token>` with the exact token. Missing, malformed, or mismatched
+///   credentials are rejected with `401` (and `WWW-Authenticate: Bearer`)
+///   before any protected handler runs. The comparison is constant-time
+///   (`subtle`) so it does not leak the token by timing.
+pub async fn require_bearer_auth(
+    State(expected_token): State<Arc<Option<String>>>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    let Some(expected) = expected_token.as_deref() else {
+        return next.run(request).await;
+    };
 
-impl Middleware {
-    pub fn new() -> Self {
-        Self {}
+    let authorization = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok());
+
+    if bearer_token_matches(expected, authorization) {
+        next.run(request).await
+    } else {
+        let mut response = Json(serde_json::json!({
+            "success": false,
+            "error": "unauthorized",
+        }))
+        .into_response();
+        *response.status_mut() = StatusCode::UNAUTHORIZED;
+        response
+            .headers_mut()
+            .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        response
     }
 }
 
-impl Default for Middleware {
-    fn default() -> Self {
-        Self::new()
+/// Returns true iff `authorization` is a `Bearer` header whose token exactly
+/// matches `expected`. The scheme is ASCII case-insensitive (per RFC 9110);
+/// the token comparison itself is constant-time.
+pub fn bearer_token_matches(expected: &str, authorization: Option<&str>) -> bool {
+    let Some(presented) = authorization.and_then(parse_bearer_token) else {
+        return false;
+    };
+    presented.as_bytes().ct_eq(expected.as_bytes()).unwrap_u8() == 1
+}
+
+/// Extracts the token from an `Authorization: Bearer <token>` header value.
+fn parse_bearer_token(header_value: &str) -> Option<&str> {
+    let (scheme, token) = header_value.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("Bearer") {
+        return None;
     }
+    let token = token.trim();
+    (!token.is_empty()).then_some(token)
 }
 
 #[cfg(test)]
@@ -255,5 +324,143 @@ mod tests {
             "Invalid origin in config: should not echo back the origin, got: {:?}",
             acao
         );
+    }
+
+    const TEST_TOKEN: &str = "test-token-at-least-16-bytes";
+
+    /// Helper to create a test router protected by bearer auth, mirroring
+    /// how `routes::create_routes` layers `require_bearer_auth` over the
+    /// protected routes.
+    fn auth_test_router(expected_token: Option<String>) -> Router {
+        Router::new()
+            .route("/test", axum::routing::get(|| async { "OK" }))
+            .layer(axum::middleware::from_fn_with_state(
+                std::sync::Arc::new(expected_token),
+                require_bearer_auth,
+            ))
+    }
+
+    #[tokio::test]
+    async fn test_auth_rejects_request_without_token_401() {
+        let app = auth_test_router(Some(TEST_TOKEN.to_string()));
+
+        let request = Request::builder()
+            .method("GET")
+            .uri("/test")
+            .body(Body::empty())
+            .unwrap();
+
+        let response = app.oneshot(request).await.unwrap();
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response.headers().get("www-authenticate").unwrap(),
+            "Bearer"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_auth_rejects_wrong_token_401() {
+        let app = auth_test_router(Some(TEST_TOKEN.to_string()));
+
+        let request = Request::builder()
+            .method("GET")
+            .uri("/test")
+            .header("Authorization", "Bearer wrong-token-at-least-16-bytes")
+            .body(Body::empty())
+            .unwrap();
+
+        let response = app.oneshot(request).await.unwrap();
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn test_auth_rejects_non_bearer_scheme_401() {
+        let app = auth_test_router(Some(TEST_TOKEN.to_string()));
+
+        // Even the correct secret is rejected under the wrong auth scheme.
+        let request = Request::builder()
+            .method("GET")
+            .uri("/test")
+            .header("Authorization", format!("Basic {}", TEST_TOKEN))
+            .body(Body::empty())
+            .unwrap();
+
+        let response = app.oneshot(request).await.unwrap();
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn test_auth_accepts_correct_token() {
+        let app = auth_test_router(Some(TEST_TOKEN.to_string()));
+
+        let request = Request::builder()
+            .method("GET")
+            .uri("/test")
+            .header("Authorization", format!("Bearer {}", TEST_TOKEN))
+            .body(Body::empty())
+            .unwrap();
+
+        let response = app.oneshot(request).await.unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn test_auth_unconfigured_default_passes_without_opening_cors() {
+        // No token configured (the backward-compatible default): requests
+        // pass through exactly as before auth existed, and CORS stays
+        // denied by default -- an auth-unconfigured API must not suddenly
+        // echo back arbitrary origins.
+        let config = HttpConfig::default();
+        assert!(!config.auth_required());
+        let app = Router::new()
+            .route("/test", axum::routing::get(|| async { "OK" }))
+            .layer(axum::middleware::from_fn_with_state(
+                std::sync::Arc::new(None::<String>),
+                require_bearer_auth,
+            ))
+            .layer(cors_layer_from_config(&config));
+
+        let request = Request::builder()
+            .method("GET")
+            .uri("/test")
+            .header("Origin", "https://evil.example")
+            .body(Body::empty())
+            .unwrap();
+
+        let response = app.oneshot(request).await.unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let acao = response.headers().get("access-control-allow-origin");
+        assert!(
+            acao.is_none() || acao.unwrap() != "https://evil.example",
+            "Unconfigured default: CORS must stay denied, got: {:?}",
+            acao
+        );
+    }
+
+    #[tokio::test]
+    async fn test_auth_empty_token_configured_behaves_as_unconfigured() {
+        // An explicitly empty token is the same as no token configured.
+        let config = HttpConfig {
+            api_token: Some(String::new()),
+            ..Default::default()
+        };
+        assert!(!config.auth_required());
+
+        let app = auth_test_router(config.configured_api_token().map(str::to_owned));
+
+        let request = Request::builder()
+            .method("GET")
+            .uri("/test")
+            .body(Body::empty())
+            .unwrap();
+
+        let response = app.oneshot(request).await.unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
     }
 }

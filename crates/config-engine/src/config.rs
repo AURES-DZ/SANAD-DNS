@@ -740,6 +740,13 @@ impl Default for TlsConfig {
     }
 }
 
+/// Minimum length for a configured management API bearer token.
+///
+/// A token that is set (non-empty) but shorter than this is rejected by
+/// the config validator instead of silently protecting the API with a
+/// guessable secret.
+pub const MIN_API_TOKEN_LEN: usize = 16;
+
 /// HTTP Configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -756,17 +763,46 @@ pub struct HttpConfig {
     pub cors_enabled: bool,
     #[serde(default)]
     pub cors_origins: Vec<String>,
+    /// Bearer token required by the management API (`Authorization: Bearer <token>`).
+    ///
+    /// Backward compatible: `None` (field absent) or an empty string means
+    /// no token is configured and behavior is unchanged from before this
+    /// field existed. That pass-through is only safe under the restricted
+    /// defaults kept here -- loopback bind (`127.0.0.1`, see `Default`) and
+    /// CORS disabled by default (`cors_enabled = false`, no origins). Never
+    /// bind this API to a non-loopback address without setting a token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_token: Option<String>,
+}
+
+impl HttpConfig {
+    /// The configured API token, if authentication is enabled.
+    ///
+    /// Returns `None` when no token is set (`None` or empty string), which
+    /// preserves the pre-token behavior exactly.
+    pub fn configured_api_token(&self) -> Option<&str> {
+        self.api_token.as_deref().filter(|token| !token.is_empty())
+    }
+
+    /// Whether the management API requires a bearer token.
+    pub fn auth_required(&self) -> bool {
+        self.configured_api_token().is_some()
+    }
 }
 
 impl Default for HttpConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            listen_address: "0.0.0.0".to_string(),
+            // Restricted default: loopback only. Remote access is never
+            // opened by default; binding elsewhere requires an explicit
+            // listen_address (and should set api_token).
+            listen_address: "127.0.0.1".to_string(),
             port: 8080,
             tls_config: None,
             cors_enabled: false,
             cors_origins: Vec::new(),
+            api_token: None,
         }
     }
 }

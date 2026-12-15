@@ -24,6 +24,7 @@ filter-index = { path = "../filter-index" }
 policy-engine = { path = "../policy-engine" }
 query-logger = { path = "../query-logger" }
 diagnostic-engine = { path = "../diagnostic-engine" }
+subtle = { workspace = true }
 uuid = { version = "1", features = ["v4", "serde"] }
 tower = { workspace = true }
 tower-http = { version = "0.6", features = ["cors", "trace"] }

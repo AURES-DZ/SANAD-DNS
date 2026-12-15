@@ -390,6 +390,19 @@ impl ConfigValidator {
     }
 
     fn validate_http(&self, http: &HttpConfig) -> Result<()> {
+        // Reject a set-but-too-short API token. An absent/empty token is
+        // the backward-compatible default (no token configured) and always
+        // validates; only a non-empty token below the minimum is refused.
+        if let Some(token) = http.configured_api_token() {
+            if token.len() < MIN_API_TOKEN_LEN {
+                return Err(ConfigError::InvalidValue(format!(
+                    "http.apiToken must be at least {} characters when set",
+                    MIN_API_TOKEN_LEN
+                ))
+                .into());
+            }
+        }
+
         if !http.enabled {
             return Ok(());
         }
@@ -421,5 +434,67 @@ impl Default for ConfigValidator {
 impl Clone for ConfigValidator {
     fn clone(&self) -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_validate_http_rejects_short_api_token() {
+        let http = HttpConfig {
+            api_token: Some("short".to_string()),
+            ..Default::default()
+        };
+        assert!(ConfigValidator::new().validate_http(&http).is_err());
+    }
+
+    #[test]
+    fn test_validate_http_rejects_api_token_one_below_minimum() {
+        let http = HttpConfig {
+            api_token: Some("a".repeat(MIN_API_TOKEN_LEN - 1)),
+            ..Default::default()
+        };
+        assert!(ConfigValidator::new().validate_http(&http).is_err());
+    }
+
+    #[test]
+    fn test_validate_http_accepts_unset_and_empty_api_token() {
+        // Backward-compatible defaults: no field, or an explicitly empty
+        // token, must keep validating exactly as before api_token existed.
+        let unset = HttpConfig {
+            api_token: None,
+            ..Default::default()
+        };
+        assert!(ConfigValidator::new().validate_http(&unset).is_ok());
+
+        let empty = HttpConfig {
+            api_token: Some(String::new()),
+            ..Default::default()
+        };
+        assert!(ConfigValidator::new().validate_http(&empty).is_ok());
+        assert!(!empty.auth_required());
+    }
+
+    #[test]
+    fn test_validate_http_accepts_api_token_at_minimum_length() {
+        let http = HttpConfig {
+            api_token: Some("a".repeat(MIN_API_TOKEN_LEN)),
+            ..Default::default()
+        };
+        assert!(http.auth_required());
+        assert!(ConfigValidator::new().validate_http(&http).is_ok());
+    }
+
+    #[test]
+    fn test_http_default_stays_loopback_without_token() {
+        // Restricted-by-default invariant: no token configured, loopback
+        // bind, and CORS denied unless explicitly enabled.
+        let http = HttpConfig::default();
+        assert_eq!(http.listen_address, "127.0.0.1");
+        assert!(!http.auth_required());
+        assert!(!http.cors_enabled);
+        assert!(http.cors_origins.is_empty());
     }
 }

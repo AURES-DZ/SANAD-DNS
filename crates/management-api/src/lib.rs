@@ -21,12 +21,17 @@ use tower_http::trace::TraceLayer;
 pub use crate::models::ApiState;
 use crate::server::ApiServer;
 
-/// Create the management API router with CORS configured from HttpConfig
+/// Create the management API router with CORS configured from HttpConfig.
+///
+/// CORS is applied outermost (so preflight keeps working), then tracing,
+/// then the routes. Bearer authentication (from `http.apiToken`) is applied
+/// inside `routes::create_routes` over every `/api/v1` route except the
+/// public `/health` exception; see `middleware::require_bearer_auth`.
 pub fn create_router(state: ApiState, http_config: &HttpConfig) -> Router {
     let cors_layer = crate::middleware::cors_layer_from_config(http_config);
 
     Router::new()
-        .nest("/api/v1", routes::create_routes(state))
+        .nest("/api/v1", routes::create_routes(state, http_config))
         .layer(TraceLayer::new_for_http())
         .layer(cors_layer)
 }
