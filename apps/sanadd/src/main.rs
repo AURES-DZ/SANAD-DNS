@@ -84,12 +84,23 @@ async fn main() -> Result<()> {
     // Start servers
     let mut server_manager = DnsServerManager::new();
 
+    // Pending-request cap per client subnet, from the existing
+    // dns.ratelimit block when configured; the safe protocol default
+    // otherwise. 0 in config means unlimited.
+    let max_pending_per_subnet = config
+        .dns
+        .ratelimit
+        .as_ref()
+        .map(|r| r.max_pending_per_subnet as usize)
+        .unwrap_or(dns_protocol::guard::DEFAULT_MAX_PENDING_PER_SUBNET);
+
     // UDP Server
     let udp_config = UdpServerConfig {
         bind_addr: format!("{}:{}", config.dns.listen_address, config.dns.port).parse()?,
         max_packet_size: 4096,
         worker_count: 4,
         request_timeout: Duration::from_secs(5),
+        max_pending_per_subnet,
     };
     let udp_handler = engine.clone() as Arc<dyn dns_protocol::RequestHandler>;
     server_manager.add_server(Box::new(UdpServer::new(udp_config, udp_handler)));
@@ -101,6 +112,7 @@ async fn main() -> Result<()> {
         max_connections: 1000,
         request_timeout: Duration::from_secs(10),
         keepalive: Some(Duration::from_secs(30)),
+        max_pending_per_subnet,
     };
     let tcp_handler = engine.clone() as Arc<dyn dns_protocol::RequestHandler>;
     server_manager.add_server(Box::new(TcpServer::new(tcp_config, tcp_handler)));
@@ -126,6 +138,7 @@ async fn main() -> Result<()> {
             request_timeout: Duration::from_secs(10),
             enable_json: true,
             tls_config: Some(doh_tls_config_arc),
+            max_pending_per_subnet,
         };
         let doh_handler = engine.clone() as Arc<dyn dns_protocol::RequestHandler>;
         server_manager.add_server(Box::new(DohServer::new(doh_config, doh_handler)));
@@ -153,6 +166,7 @@ async fn main() -> Result<()> {
             max_connections: 1000,
             request_timeout: Duration::from_secs(10),
             keepalive: Some(Duration::from_secs(30)),
+            max_pending_per_subnet,
         };
         let dot_handler = engine.clone() as Arc<dyn dns_protocol::RequestHandler>;
         server_manager.add_server(Box::new(DotServer::new(dot_config, dot_handler)));
@@ -181,6 +195,7 @@ async fn main() -> Result<()> {
             request_timeout: Duration::from_secs(10),
             idle_timeout: Duration::from_secs(30),
             keepalive_interval: Duration::from_secs(10),
+            max_pending_per_subnet,
         };
         let doq_handler = engine.clone() as Arc<dyn dns_protocol::RequestHandler>;
         server_manager.add_server(Box::new(DoqServer::new(doq_config, doq_handler)));

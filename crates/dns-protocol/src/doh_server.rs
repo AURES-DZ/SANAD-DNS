@@ -34,6 +34,9 @@ pub struct DohServerConfig {
     /// as DoT). Required: `None` makes `bind`/`start` fail fast instead of
     /// silently serving DNS over plaintext HTTP. There is no plaintext mode.
     pub tls_config: Option<Arc<ServerConfig>>,
+    /// Max concurrently pending requests per client subnet (IPv4 /24,
+    /// IPv6 /64); excess requests get a small REFUSED. 0 = unlimited.
+    pub max_pending_per_subnet: usize,
 }
 
 /// DoH DNS Server
@@ -90,13 +93,16 @@ impl DnsServer for DohServer {
         let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel();
         self.shutdown_tx = Some(shutdown_tx);
 
+        let limiter = crate::guard::PendingLimiter::new(config.max_pending_per_subnet);
+
         let handle = tokio::spawn(async move {
             let config_for_service = config.clone();
             let service = service_fn(move |req: Request<IncomingBody>| {
                 let handler = handler.clone();
                 let config = config_for_service.clone();
+                let limiter = limiter.clone();
 
-                async move { handle_doh_request(req, handler, config).await }
+                async move { handle_doh_request(req, handler, config, limiter).await }
             });
 
             loop {
@@ -179,6 +185,7 @@ async fn handle_doh_request(
     req: Request<IncomingBody>,
     handler: Arc<dyn crate::RequestHandler>,
     config: DohServerConfig,
+    limiter: Arc<crate::guard::PendingLimiter>,
 ) -> Result<Response<Full<Bytes>>, hyper::Error> {
     // Check method
     if req.method() != hyper::Method::GET && req.method() != hyper::Method::POST {
@@ -232,8 +239,9 @@ async fn handle_doh_request(
         ecs,
     };
 
-    // Handle request
-    let response = handler.handle(request).await;
+    // Handle request (ANY and over-limit pending requests are refused
+    // inside handle_guarded, before the handler runs)
+    let response = crate::guard::handle_guarded(&handler, &limiter, request).await;
 
     // Build DoH response
     Ok(build_doh_response(&response.message, config.enable_json))
@@ -492,6 +500,7 @@ HYSgeRujTxTyhqur7chF8RQ=
             request_timeout: Duration::from_secs(10),
             enable_json: false,
             tls_config,
+            max_pending_per_subnet: 256,
         }
     }
 
@@ -519,6 +528,7 @@ HYSgeRujTxTyhqur7chF8RQ=
             request_timeout: Duration::from_secs(10),
             enable_json: true,
             tls_config: None,
+            max_pending_per_subnet: 256,
         };
 
         assert_eq!(config.path, "/dns-query");
@@ -627,6 +637,73 @@ HYSgeRujTxTyhqur7chF8RQ=
             !text_plain.starts_with("HTTP/"),
             "plaintext DoH must not be served, got: {text_plain}"
         );
+
+        server.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_doh_any_query_refused_over_tls() {
+        // EchoHandler answers NoError to everything it receives, so a
+        // REFUSED response proves the ANY query was refused by the guard
+        // before the handler ran.
+        let mut server = DohServer::new(
+            doh_test_config(Some(test_tls_config())),
+            Arc::new(EchoHandler),
+        );
+        server.bind().await.unwrap();
+        let addr = server.local_addr();
+        server.start().await.unwrap();
+
+        let mut query = Message::new(0x1235, MessageType::Query, OpCode::Query);
+        query.add_query(hickory_proto::op::Query::query(
+            "example.com".parse().unwrap(),
+            hickory_proto::rr::RecordType::ANY,
+        ));
+        let wire = serialize_message(&query).unwrap();
+        let http_request = format!(
+            "POST /dns-query HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/dns-message\r\nAccept: application/dns-message\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            wire.len()
+        );
+
+        let tcp_stream = TcpStream::connect(addr).await.unwrap();
+        let mut roots = RootCertStore::empty();
+        roots
+            .add(&Certificate(pem_to_der(
+                TEST_CA_CERT_PEM,
+                "-----BEGIN CERTIFICATE-----",
+                "-----END CERTIFICATE-----",
+            )))
+            .unwrap();
+        let client_config = Arc::new(
+            ClientConfig::builder()
+                .with_safe_defaults()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        );
+        let connector = tokio_rustls::TlsConnector::from(client_config);
+        let server_name = ServerName::try_from("localhost").unwrap();
+        let mut tls_stream = connector.connect(server_name, tcp_stream).await.unwrap();
+        tls_stream.write_all(http_request.as_bytes()).await.unwrap();
+        tls_stream.write_all(&wire).await.unwrap();
+        tls_stream.flush().await.unwrap();
+        let mut raw = Vec::new();
+        tokio::time::timeout(Duration::from_secs(10), tls_stream.read_to_end(&mut raw))
+            .await
+            .expect("timed out reading DoH ANY response")
+            .unwrap();
+
+        let split = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("HTTP header terminator");
+        let response = parse_message(&raw[split + 4..]).unwrap();
+        assert_eq!(response.metadata.id, 0x1235);
+        assert_eq!(
+            response.metadata.response_code,
+            hickory_proto::op::ResponseCode::Refused,
+            "ANY over DoH must be refused with a small REFUSED response"
+        );
+        assert!(response.answers.is_empty());
 
         server.stop().await.unwrap();
     }

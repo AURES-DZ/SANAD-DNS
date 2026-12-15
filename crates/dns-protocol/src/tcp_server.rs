@@ -21,6 +21,9 @@ pub struct TcpServerConfig {
     pub max_connections: usize,
     pub request_timeout: Duration,
     pub keepalive: Option<Duration>,
+    /// Max concurrently pending requests per client subnet (IPv4 /24,
+    /// IPv6 /64); excess requests get a small REFUSED. 0 = unlimited.
+    pub max_pending_per_subnet: usize,
 }
 
 /// TCP DNS Server
@@ -66,6 +69,8 @@ impl DnsServer for TcpServer {
         let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel();
         self.shutdown_tx = Some(shutdown_tx);
 
+        let limiter = crate::guard::PendingLimiter::new(config.max_pending_per_subnet);
+
         let handle = tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -81,9 +86,10 @@ impl DnsServer for TcpServer {
 
                                 let handler = handler.clone();
                                 let config = config.clone();
+                                let limiter = limiter.clone();
 
                                 tokio::spawn(async move {
-                                    if let Err(e) = handle_connection(stream, client_addr, handler, config).await {
+                                    if let Err(e) = handle_connection(stream, client_addr, handler, config, limiter).await {
                                         warn!("TCP connection error from {}: {}", client_addr, e);
                                     }
                                 });
@@ -131,6 +137,7 @@ async fn handle_connection(
     client_addr: SocketAddr,
     handler: Arc<dyn crate::RequestHandler>,
     config: TcpServerConfig,
+    limiter: Arc<crate::guard::PendingLimiter>,
 ) -> Result<()> {
     // Set timeouts
     if config.keepalive.is_some() {
@@ -198,8 +205,9 @@ async fn handle_connection(
             ecs: None,
         };
 
-        // Handle request
-        let response = handler.handle(request).await;
+        // Handle request (ANY and over-limit pending requests are refused
+        // inside handle_guarded, before the handler runs)
+        let response = crate::guard::handle_guarded(&handler, &limiter, request).await;
 
         // Send response
         send_response(&mut stream, &response.message).await?;
@@ -228,7 +236,9 @@ impl Drop for TcpServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hickory_proto::rr::RecordType;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn test_tcp_server_config() {
@@ -238,9 +248,108 @@ mod tests {
             max_connections: 1000,
             request_timeout: Duration::from_secs(10),
             keepalive: Some(Duration::from_secs(30)),
+            max_pending_per_subnet: 256,
         };
 
         assert_eq!(config.bind_addr.port(), 53);
         assert_eq!(config.max_connections, 1000);
+    }
+
+    struct CountingHandler {
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::RequestHandler for CountingHandler {
+        async fn handle(&self, request: DnsRequest) -> crate::DnsResponse {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            crate::DnsResponse {
+                message: build_error_response(&request.message, ResponseCode::NoError),
+                protocol: DnsProtocol::Tcp,
+                elapsed: Duration::ZERO,
+                from_cache: false,
+                dnssec_validated: false,
+            }
+        }
+    }
+
+    fn wire_query(id: u16, record_type: RecordType) -> Vec<u8> {
+        let mut query = Message::new(id, MessageType::Query, OpCode::Query);
+        query.add_query(hickory_proto::op::Query::query(
+            "example.com".parse().unwrap(),
+            record_type,
+        ));
+        serialize_message(&query).unwrap()
+    }
+
+    async fn write_framed(stream: &mut TcpStream, wire: &[u8]) -> anyhow::Result<()> {
+        let len = (wire.len() as u16).to_be_bytes();
+        stream.write_all(&len).await?;
+        stream.write_all(wire).await?;
+        stream.flush().await?;
+        Ok(())
+    }
+
+    async fn read_framed(stream: &mut TcpStream) -> Message {
+        let mut len_buf = [0u8; 2];
+        tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut len_buf))
+            .await
+            .expect("timed out reading TCP response length")
+            .unwrap();
+        let len = u16::from_be_bytes(len_buf) as usize;
+        let mut buf = vec![0u8; len];
+        tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut buf))
+            .await
+            .expect("timed out reading TCP response")
+            .unwrap();
+        parse_message(&buf).unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_tcp_any_query_refused_then_normal_query_passes() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let handler: Arc<dyn crate::RequestHandler> = Arc::new(CountingHandler {
+            calls: Arc::clone(&calls),
+        });
+        let config = TcpServerConfig {
+            bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 0),
+            max_packet_size: 4096,
+            max_connections: 100,
+            request_timeout: Duration::from_secs(10),
+            keepalive: None,
+            max_pending_per_subnet: 256,
+        };
+        let mut server = TcpServer::new(config, handler);
+        server.bind().await.unwrap();
+        let addr = server.local_addr();
+        server.start().await.unwrap();
+
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+
+        // ANY (QTYPE 255): refused before the handler runs.
+        write_framed(&mut stream, &wire_query(0xAAAA, RecordType::ANY))
+            .await
+            .unwrap();
+        let response = read_framed(&mut stream).await;
+        assert_eq!(response.metadata.id, 0xAAAA);
+        assert_eq!(response.metadata.response_code, ResponseCode::Refused);
+        assert!(response.answers.is_empty());
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "ANY must not reach the handler"
+        );
+
+        // Normal query under the limit passes on the same connection.
+        write_framed(&mut stream, &wire_query(0xAAAB, RecordType::A))
+            .await
+            .unwrap();
+        let response = read_framed(&mut stream).await;
+        assert_eq!(response.metadata.id, 0xAAAB);
+        assert_eq!(response.metadata.response_code, ResponseCode::NoError);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        drop(stream);
+        server.stop().await.unwrap();
     }
 }

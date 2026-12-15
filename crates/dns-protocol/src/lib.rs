@@ -8,6 +8,7 @@ pub mod dns_message;
 pub mod doh_server;
 pub mod doq_server;
 pub mod dot_server;
+pub mod guard;
 pub mod tcp_server;
 pub mod tls_config;
 pub mod udp_server;

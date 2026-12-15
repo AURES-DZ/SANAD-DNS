@@ -55,6 +55,21 @@ impl Pipeline {
     ) -> Result<QueryResult> {
         trace!("Pipeline start for query ID {}", request.metadata.id);
 
+        // Step -1: Anti-amplification - refuse QTYPE ANY (255) with a small
+        // REFUSED before cache, filtering, or upstream work. The protocol
+        // layer already refuses ANY in every transport; this central check
+        // also covers direct engine callers (e.g. the Android JNI path).
+        if dns_protocol::guard::is_any_query(&request) {
+            debug!(
+                "Refusing ANY query ID {} from {}",
+                request.metadata.id, context.client_addr
+            );
+            return Ok(QueryResult::Blocked(dns_protocol::build_error_response(
+                &request,
+                ResponseCode::Refused,
+            )));
+        }
+
         // Step 0: Access Control (fail-closed) - Check before any processing
         let access_decision = self.access_control.check(&context);
         if access_decision == AccessDecision::Deny {

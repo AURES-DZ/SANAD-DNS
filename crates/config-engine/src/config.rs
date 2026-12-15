@@ -836,6 +836,12 @@ pub struct RateLimitConfig {
     pub burst: u32,
     #[serde(default)]
     pub per_client: bool,
+    /// Max concurrently pending (in-flight) requests per client subnet
+    /// (IPv4 /24, IPv6 /64), enforced by the protocol-layer guard in all
+    /// transports. `0` disables the pending cap (unlimited). Backward
+    /// compatible: configs without this field get the safe default.
+    #[serde(default = "default_max_pending_per_subnet")]
+    pub max_pending_per_subnet: u32,
 }
 
 fn default_queries_per_sec() -> u32 {
@@ -846,12 +852,43 @@ fn default_burst() -> u32 {
     2000
 }
 
+fn default_max_pending_per_subnet() -> u32 {
+    256
+}
+
 impl Default for RateLimitConfig {
     fn default() -> Self {
         Self {
             queries_per_sec: 1000,
             burst: 2000,
             per_client: true,
+            max_pending_per_subnet: default_max_pending_per_subnet(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ratelimit_max_pending_defaults_when_field_absent() {
+        // Backward-compatible: YAML written before maxPendingPerSubnet
+        // existed must still load, with the safe default pending cap.
+        let cfg: RateLimitConfig =
+            serde_yaml::from_str("queriesPerSec: 10\nburst: 20\nperClient: true\n").unwrap();
+        assert_eq!(cfg.queries_per_sec, 10);
+        assert_eq!(cfg.max_pending_per_subnet, 256);
+    }
+
+    #[test]
+    fn test_ratelimit_max_pending_explicit_value_and_zero_unlimited() {
+        let cfg: RateLimitConfig = serde_yaml::from_str("maxPendingPerSubnet: 7\n").unwrap();
+        assert_eq!(cfg.max_pending_per_subnet, 7);
+
+        let cfg: RateLimitConfig = serde_yaml::from_str("maxPendingPerSubnet: 0\n").unwrap();
+        assert_eq!(cfg.max_pending_per_subnet, 0);
+
+        assert_eq!(RateLimitConfig::default().max_pending_per_subnet, 256);
     }
 }
