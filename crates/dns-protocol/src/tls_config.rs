@@ -170,11 +170,13 @@ fn load_private_key_rustls(key_data: &[u8]) -> Result<rustls::pki_types::Private
     }
 
     // Try DER format PKCS#8
+    #[allow(clippy::unnecessary_fallible_conversions)]
     if let Ok(key) = rustls::pki_types::PrivatePkcs8KeyDer::try_from(key_data.to_vec()) {
         return Ok(key.into());
     }
 
     // Try DER format PKCS#1
+    #[allow(clippy::unnecessary_fallible_conversions)]
     if let Ok(key) = rustls::pki_types::PrivatePkcs1KeyDer::try_from(key_data.to_vec()) {
         return Ok(key.into());
     }
