@@ -130,7 +130,8 @@ pub struct DnsConfig {
     pub ttl_policy: Option<TtlPolicyConfig>,
     /// Negative cache ceiling configuration
     #[serde(default)]
-    pub negative_cache: Option<NegativeCacheConfig>,}
+    pub negative_cache: Option<NegativeCacheConfig>,
+}
 
 fn default_upstream_selection() -> UpstreamSelection {
     UpstreamSelection::Parallel
@@ -195,6 +196,8 @@ impl Default for DnsConfig {
             rebinding_protection: true,
             allowed_clients: Vec::new(),
             disallowed_clients: Vec::new(),
+            ttl_policy: None,
+            negative_cache: None,
         }
     }
 }
@@ -873,7 +876,33 @@ impl Default for RateLimitConfig {
     }
 }
 
+fn default_min_ttl() -> u32 {
+    1
+}
 
+fn default_max_ttl() -> u32 {
+    86400
+}
+
+fn default_negative_ttl() -> u32 {
+    300
+}
+
+fn default_stale_refresh_timeout_ms() -> u64 {
+    1800
+}
+
+fn default_cname_ttl() -> u32 {
+    3600
+}
+
+fn default_wildcard_ttl() -> u32 {
+    3600
+}
+
+fn default_referral_ttl() -> u32 {
+    3600
+}
 
 /// TTL and serve-stale policy configuration (RFC 8767)
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -928,7 +957,6 @@ pub struct NegativeCacheConfig {
     pub max_negative_ttl: u32,
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -952,5 +980,22 @@ mod tests {
         assert_eq!(cfg.max_pending_per_subnet, 0);
 
         assert_eq!(RateLimitConfig::default().max_pending_per_subnet, 256);
+    }
+
+    #[test]
+    fn test_ttl_policy_defaults_when_fields_absent() {
+        // Serde defaults must mirror dns-cache's TtlPolicy::default():
+        // a ttlPolicy block that omits a field keeps the shared default
+        // instead of failing to compile/load or falling back to zero.
+        let cfg: TtlPolicyConfig = serde_yaml::from_str("{}\n").unwrap();
+        assert_eq!(cfg.min_ttl, 1);
+        assert_eq!(cfg.max_ttl, 86400);
+        assert_eq!(cfg.negative_ttl, 300);
+        assert_eq!(cfg.stale_refresh_timeout_ms, 1800);
+        assert_eq!(cfg.cname_ttl, 3600);
+        assert_eq!(cfg.wildcard_ttl, 3600);
+        assert_eq!(cfg.referral_ttl, 3600);
+        assert!(cfg.serve_stale_enabled);
+        assert!(cfg.respect_authoritative);
     }
 }

@@ -429,13 +429,16 @@ impl ConfigValidator {
 
         if let Some(tls) = &http.tls_config {
             self.validate_tls(tls)?;
-        
+        }
+
+        Ok(())
+    }
+
     fn validate_ttl_policy(&self, ttl: &TtlPolicyConfig) -> Result<()> {
         if ttl.min_ttl == 0 {
-            return Err(ConfigError::InvalidValue(
-                "dns.ttl_policy.min_ttl cannot be 0".into(),
-            )
-            .into());
+            return Err(
+                ConfigError::InvalidValue("dns.ttl_policy.min_ttl cannot be 0".into()).into(),
+            );
         }
         if ttl.max_ttl < ttl.min_ttl {
             return Err(ConfigError::InvalidValue(
@@ -473,11 +476,6 @@ impl ConfigValidator {
             )
             .into());
         }
-        Ok(())
-    }
-
-}
-
         Ok(())
     }
 }
