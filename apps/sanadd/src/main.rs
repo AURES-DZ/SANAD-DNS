@@ -13,8 +13,9 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 use config_engine::{ConfigLoader, ConfigValidator, ConfigWatcher, SanadConfig};
 use dns_engine::SanadDnsEngine;
 use dns_protocol::{
-    build_server_config_rustls, build_server_config_tokio, DnsServerManager, DohServer, DohServerConfig, DotServer, DotServerConfig,
-    DoqServer, DoqServerConfig, TcpServer, TcpServerConfig, UdpServer, UdpServerConfig,
+    build_server_config_rustls, build_server_config_tokio, DnsServerManager, DohServer,
+    DohServerConfig, DoqServer, DoqServerConfig, DotServer, DotServerConfig, TcpServer,
+    TcpServerConfig, UdpServer, UdpServerConfig,
 };
 use management_api::{start_server as start_mgmt_api, ApiState};
 
@@ -125,7 +126,10 @@ async fn main() -> Result<()> {
         };
         let doh_handler = engine.clone() as Arc<dyn dns_protocol::RequestHandler>;
         server_manager.add_server(Box::new(DohServer::new(doh_config, doh_handler)));
-        info!("DoH server configured on {}:{}", config.dns.listen_address, config.dns.doh.port);
+        info!(
+            "DoH server configured on {}:{}",
+            config.dns.listen_address, config.dns.doh.port
+        );
     }
 
     // DoT Server (if enabled)
@@ -149,7 +153,10 @@ async fn main() -> Result<()> {
         };
         let dot_handler = engine.clone() as Arc<dyn dns_protocol::RequestHandler>;
         server_manager.add_server(Box::new(DotServer::new(dot_config, dot_handler)));
-        info!("DoT server configured on {}:{}", config.dns.listen_address, config.dns.dot.port);
+        info!(
+            "DoT server configured on {}:{}",
+            config.dns.listen_address, config.dns.dot.port
+        );
     }
 
     // DoQ Server (if enabled)
@@ -174,7 +181,10 @@ async fn main() -> Result<()> {
         };
         let doq_handler = engine.clone() as Arc<dyn dns_protocol::RequestHandler>;
         server_manager.add_server(Box::new(DoqServer::new(doq_config, doq_handler)));
-        info!("DoQ server configured on {}:{}", config.dns.listen_address, config.dns.doq.port);
+        info!(
+            "DoQ server configured on {}:{}",
+            config.dns.listen_address, config.dns.doq.port
+        );
     }
 
     // Start DNS servers

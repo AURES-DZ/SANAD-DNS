@@ -5,9 +5,9 @@
 use ipnet::IpNet;
 use std::sync::Arc;
 
+use crate::context::{ClientIdentifier, QueryContext};
 use config_engine::config::DnsConfig;
 use config_engine::SanadConfig;
-use crate::context::{ClientIdentifier, QueryContext};
 
 /// Access Control decision
 #[derive(Debug, Clone, PartialEq, Eq)]

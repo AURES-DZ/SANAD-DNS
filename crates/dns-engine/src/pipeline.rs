@@ -58,12 +58,12 @@ impl Pipeline {
         // Step 0: Access Control (fail-closed) - Check before any processing
         let access_decision = self.access_control.check(&context);
         if access_decision == AccessDecision::Deny {
-            debug!("Query denied by access control: ID {} from {}", request.metadata.id, context.client_addr);
-            let mut response = Message::new(
-                request.metadata.id,
-                MessageType::Response,
-                OpCode::Query,
+            debug!(
+                "Query denied by access control: ID {} from {}",
+                request.metadata.id, context.client_addr
             );
+            let mut response =
+                Message::new(request.metadata.id, MessageType::Response, OpCode::Query);
             response.metadata.response_code = ResponseCode::Refused;
             response.metadata.recursion_desired = request.metadata.recursion_desired;
             response.metadata.recursion_available = true;

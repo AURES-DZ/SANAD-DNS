@@ -49,6 +49,10 @@ SANAD-DNS/
 - **ArcSwap**: Atomic configuration snapshots for hot-reloading
 - **Quick Cache**: High-performance TTL-aware caching
 
+### Roadmap
+
+See [docs/ROADMAP.md](docs/ROADMAP.md) (2026-12-15) — competitor-informed priorities, GitHub-first coordination rule, and P0–P9 acceptance gates.
+
 ### Current Status
 
 - ✅ Project structure established (P0-P2)

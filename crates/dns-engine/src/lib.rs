@@ -13,7 +13,7 @@ pub mod context;
 pub mod engine;
 pub mod pipeline;
 
-pub use access_control::{AccessControl, AccessDecision, build_access_control};
+pub use access_control::{build_access_control, AccessControl, AccessDecision};
 pub use dns_protocol::DnsProtocol;
 
 use anyhow::Result;

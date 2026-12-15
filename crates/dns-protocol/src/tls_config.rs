@@ -13,7 +13,9 @@ use config_engine::config::TlsConfig;
 
 /// Build a tokio_rustls::rustls ServerConfig from config-engine TlsConfig
 /// Returns tokio_rustls::rustls::ServerConfig (version 0.21) for use with tokio_rustls::TlsAcceptor (DoT)
-pub fn build_server_config_tokio(tls_config: &TlsConfig) -> Result<Arc<tokio_rustls::rustls::ServerConfig>> {
+pub fn build_server_config_tokio(
+    tls_config: &TlsConfig,
+) -> Result<Arc<tokio_rustls::rustls::ServerConfig>> {
     if !tls_config.enabled {
         return Err(anyhow::anyhow!("TLS is not enabled in config"));
     }
@@ -32,8 +34,8 @@ pub fn build_server_config_tokio(tls_config: &TlsConfig) -> Result<Arc<tokio_rus
     let cert_data = fs::read(cert_path)
         .with_context(|| format!("Failed to read certificate file: {}", cert_path))?;
 
-    let cert_pems = rustls_pemfile::certs(&mut &cert_data[..])
-        .context("Failed to parse certificate")?;
+    let cert_pems =
+        rustls_pemfile::certs(&mut &cert_data[..]).context("Failed to parse certificate")?;
 
     let certs: Vec<tokio_rustls::rustls::Certificate> = cert_pems
         .into_iter()
@@ -82,8 +84,8 @@ pub fn build_server_config_rustls(tls_config: &TlsConfig) -> Result<Arc<rustls::
     let cert_data = fs::read(cert_path)
         .with_context(|| format!("Failed to read certificate file: {}", cert_path))?;
 
-    let cert_pems = rustls_pemfile::certs(&mut &cert_data[..])
-        .context("Failed to parse certificate")?;
+    let cert_pems =
+        rustls_pemfile::certs(&mut &cert_data[..]).context("Failed to parse certificate")?;
 
     let certs: Vec<rustls::pki_types::CertificateDer<'static>> = cert_pems
         .into_iter()
@@ -144,7 +146,7 @@ fn load_private_key_rustls(key_data: &[u8]) -> Result<rustls::pki_types::Private
     if let Ok(keys) = rustls_pemfile::pkcs8_private_keys(&mut &key_data[..]) {
         if let Some(key) = keys.into_iter().next() {
             return Ok(rustls::pki_types::PrivateKeyDer::Pkcs8(
-                rustls::pki_types::PrivatePkcs8KeyDer::from(key)
+                rustls::pki_types::PrivatePkcs8KeyDer::from(key),
             ));
         }
     }
@@ -153,7 +155,7 @@ fn load_private_key_rustls(key_data: &[u8]) -> Result<rustls::pki_types::Private
     if let Ok(keys) = rustls_pemfile::rsa_private_keys(&mut &key_data[..]) {
         if let Some(key) = keys.into_iter().next() {
             return Ok(rustls::pki_types::PrivateKeyDer::Pkcs1(
-                rustls::pki_types::PrivatePkcs1KeyDer::from(key)
+                rustls::pki_types::PrivatePkcs1KeyDer::from(key),
             ));
         }
     }
@@ -162,7 +164,7 @@ fn load_private_key_rustls(key_data: &[u8]) -> Result<rustls::pki_types::Private
     if let Ok(keys) = rustls_pemfile::ec_private_keys(&mut &key_data[..]) {
         if let Some(key) = keys.into_iter().next() {
             return Ok(rustls::pki_types::PrivateKeyDer::Sec1(
-                rustls::pki_types::PrivateSec1KeyDer::from(key)
+                rustls::pki_types::PrivateSec1KeyDer::from(key),
             ));
         }
     }
@@ -177,5 +179,7 @@ fn load_private_key_rustls(key_data: &[u8]) -> Result<rustls::pki_types::Private
         return Ok(key.into());
     }
 
-    Err(anyhow::anyhow!("Failed to parse private key: unsupported format"))
+    Err(anyhow::anyhow!(
+        "Failed to parse private key: unsupported format"
+    ))
 }

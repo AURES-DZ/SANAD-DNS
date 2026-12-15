@@ -16,8 +16,8 @@ pub mod upstream;
 pub use doh_server::{DohServer, DohServerConfig};
 pub use doq_server::{DoqServer, DoqServerConfig};
 pub use dot_server::{DotServer, DotServerConfig};
-pub use tls_config::{build_server_config_rustls, build_server_config_tokio};
 pub use tcp_server::{TcpServer, TcpServerConfig};
+pub use tls_config::{build_server_config_rustls, build_server_config_tokio};
 pub use udp_server::{UdpServer, UdpServerConfig};
 
 use anyhow::Result;
