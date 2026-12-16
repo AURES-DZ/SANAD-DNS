@@ -13,6 +13,7 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 rustls = { workspace = true }
 rustls-pki-types = { workspace = true }
+rustls-pemfile = { workspace = true }
 hickory-proto = { workspace = true }
 hickory-net = { workspace = true }
 webpki-roots = { workspace = true }
@@ -30,3 +31,4 @@ async-trait = "0.1"
 base64 = "0.22"
 futures = "0.3"
 rand = "0.8"
+config-engine = { path = "../config-engine" }

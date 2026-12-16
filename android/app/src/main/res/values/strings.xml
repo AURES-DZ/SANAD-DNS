@@ -151,4 +151,57 @@
     <string name="about_description">Local DNS server with ad-blocking, parental control, and privacy protection.</string>
     <string name="about_github">GitHub Repository</string>
     <string name="about_license">GPL-3.0 License</string>
+
+    <!-- Milestone: honest single-state home (added with the PoC gate) -->
+    <string name="start_protection">Start protection</string>
+    <string name="stop_protection">Stop protection</string>
+    <string name="protection_stopping">Stopping protection…</string>
+    <string name="vpn_status_off">Protection off: DNS queries are not intercepted.</string>
+    <string name="protection_off_detail">Protection is off. Press “Start protection” and accept the VPN request.</string>
+    <string name="engine_running">Engine running · config: %1$s</string>
+    <string name="engine_state_unknown">VPN is up but the engine state is unknown.</string>
+    <string name="vpn_counters">Answered: %1$d · Dropped: %2$d</string>
+    <string name="vpn_last_error">Last drop/error: %1$s</string>
+    <string name="vpn_error">VPN error: %1$s</string>
+
+    <!-- Query log / CSV -->
+    <string name="query_log_engine_off">The engine is not running, so no query has been logged. Start protection first.</string>
+    <string name="query_log_disabled">Query logging is disabled in DNS settings.</string>
+    <string name="csv_export_done">Query log exported</string>
+    <string name="csv_export_failed">Could not export the query log</string>
+    <string name="csv_export_cancelled">Export cancelled</string>
+
+    <!-- Custom rules -->
+    <string name="rule_pattern_hint">Domain, e.g. ads.example.com</string>
+    <string name="rule_comment_hint">Comment (optional)</string>
+    <string name="rule_allow_exception">Allow (exception rule)</string>
+    <string name="rule_invalid_domain">Not a valid domain name</string>
+    <string name="rule_duplicate">This rule already exists</string>
+    <string name="rule_no_comment">No comment</string>
+    <string name="rule_saved_restart">Saved to the engine config. Stop and start protection to apply it: the running engine only re-reads policy and query-log settings.</string>
+    <string name="rule_save_failed">Rule saved in the app but the config write failed: %1$s</string>
+
+    <!-- Settings that reach the engine -->
+    <string name="settings_saved_not_running">Saved. It applies the next time protection starts.</string>
+    <string name="settings_saved_reloaded">Saved. Policy and query-log settings were reloaded; upstream, cache and rule changes apply after protection restarts.</string>
+    <string name="settings_saved_restart">Saved. The running engine refused the reload; restart protection to apply.</string>
+    <string name="settings_save_failed">Could not write the engine config: %1$s</string>
+    <string name="filtering_enabled_summary">Master switch for the filter index built from custom rules</string>
+    <string name="engine_config_title">Engine configuration</string>
+    <string name="engine_config_summary">The app generates sanad.yaml in its private files directory from these settings and passes its absolute path to the engine.</string>
+    <string name="upstream_primary">Primary upstream</string>
+    <string name="upstream_secondary">Secondary upstream</string>
+    <string name="upstream_summary">IPv4 address, optionally with port (default 53). DoH/DoT/DoQ URLs are rejected in this build.</string>
+    <string name="cache_enabled">Enable DNS cache</string>
+    <string name="cache_size_mb">Cache size (MB)</string>
+    <string name="cache_size_mb_summary">1–512 MB, applied on the next protection start</string>
+    <string name="query_log_enabled">Enable query log</string>
+    <string name="query_log_enabled_summary">Writes JSON lines to the app’s private directory; it never leaves the device</string>
+    <string name="known_limits">Known limits of this build</string>
+    <string name="dns_scope_title">IPv4 UDP DNS only</string>
+    <string name="dns_scope_summary">Only plain IPv4/UDP DNS (port 53) is intercepted and forwarded. IPv6, TCP DNS, DoH/DoT clients and DNSSEC validation are not implemented; those packets are dropped and counted.</string>
+    <string name="parental_scope_title">Not implemented in this build</string>
+    <string name="parental_scope_summary">Category blocking, safe-search enforcement and schedules exist only as configuration fields. The pipeline re-checks the same filter index for them and marks safe-search rewriting a stub, so this screen offers no switches instead of switches that do nothing.</string>
+    <string name="parental_next_title">What works today</string>
+    <string name="parental_next_summary">Add domains to Custom rules (block or allow), or use the Allow exception in the same screen. Category-level control needs a category dataset that this milestone does not ship.</string>
 </resources>

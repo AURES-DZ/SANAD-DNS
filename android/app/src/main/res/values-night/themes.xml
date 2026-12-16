@@ -1,6 +1,8 @@
 <resources>
     <!-- Night theme - inherits from day theme but with dark colors -->
     <style name="Theme.SANADDNS" parent="Theme.Material3.DayNight.NoActionBar">
+        <!-- Required by androidx.preference (see values/themes.xml). -->
+        <item name="preferenceTheme">@style/PreferenceThemeOverlay</item>
         <!-- Primary brand color -->
         <item name="colorPrimary">@color/primary_light</item>
         <item name="colorPrimaryContainer">#1A2B45</item>

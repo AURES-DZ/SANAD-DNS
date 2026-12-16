@@ -133,17 +133,25 @@ impl ConfigLoader {
             enable_dnssec: dns.enable_dnssec.unwrap_or(false),
             dnssec_validation_mode: DnssecValidationMode::None,
             enable_doh: true,
+            doh: DohConfig::default(),
             enable_dot: true,
+            dot: DotConfig::default(),
             enable_doq: true,
+            doq: DoqConfig::default(),
             enable_dnscrypt: false,
             ratelimit: dns.ratelimit.map(|r| RateLimitConfig {
                 queries_per_sec: r.interval.unwrap_or(1000) as u32,
                 burst: r.burst.unwrap_or(2000) as u32,
                 per_client: true,
+                // AdGuard import has no pending-request cap: use the same
+                // safe default as config_engine's serde default.
+                max_pending_per_subnet: 256,
             }),
             rebinding_protection: dns.rebind_protection.unwrap_or(true),
             allowed_clients: dns.allowed_clients.unwrap_or_default(),
             disallowed_clients: dns.disallowed_clients.unwrap_or_default(),
+            ttl_policy: None,
+            negative_cache: None,
         }
     }
 

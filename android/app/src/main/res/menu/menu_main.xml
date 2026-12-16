@@ -1,25 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <menu xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
-    
-    <item
-        android:id="@+id/action_refresh"
-        android:icon="@drawable/ic_refresh"
-        android:title="@string/refresh"
-        app:showAsAction="ifRoom" />
-    
-    <item
-        android:id="@+id/action_export_config"
-        android:icon="@drawable/ic_export"
-        android:title="@string/export_config"
-        app:showAsAction="never" />
-    
-    <item
-        android:id="@+id/action_import_config"
-        android:icon="@drawable/ic_import"
-        android:title="@string/import_config"
-        app:showAsAction="never" />
-    
+
+    <!-- Only actions that do something. Config export/import were TODO
+         snackbars and were removed rather than shipped as dead menu items. -->
     <item
         android:id="@+id/action_about"
         android:icon="@drawable/ic_info"

@@ -6,6 +6,7 @@ use hickory_proto::rr::RecordType;
 use std::sync::Arc;
 use tracing::{debug, trace};
 
+use crate::access_control::{AccessControl, AccessDecision};
 use crate::context::QueryContext;
 use crate::QueryResult;
 use dns_cache::{DnsCache, DnsCacheKey};
@@ -16,6 +17,7 @@ use query_logger::QueryLogger;
 
 /// DNS Processing Pipeline
 pub struct Pipeline {
+    access_control: Arc<AccessControl>,
     filter_engine: Arc<FilterEngine>,
     cache: Arc<DnsCache>,
     resolver: Arc<DnsResolver>,
@@ -27,6 +29,7 @@ pub struct Pipeline {
 
 impl Pipeline {
     pub fn new(
+        access_control: Arc<AccessControl>,
         filter_engine: Arc<FilterEngine>,
         cache: Arc<DnsCache>,
         resolver: Arc<DnsResolver>,
@@ -34,6 +37,7 @@ impl Pipeline {
         policy_engine: Arc<PolicyEngine>,
     ) -> Self {
         Self {
+            access_control,
             filter_engine,
             cache,
             resolver,
@@ -50,6 +54,24 @@ impl Pipeline {
         policy: ClientPolicy,
     ) -> Result<QueryResult> {
         trace!("Pipeline start for query ID {}", request.metadata.id);
+
+        // Step 0: Access Control (fail-closed) - Check before any processing
+        let access_decision = self.access_control.check(&context);
+        if access_decision == AccessDecision::Deny {
+            debug!(
+                "Query denied by access control: ID {} from {}",
+                request.metadata.id, context.client_addr
+            );
+            let mut response =
+                Message::new(request.metadata.id, MessageType::Response, OpCode::Query);
+            response.metadata.response_code = ResponseCode::Refused;
+            response.metadata.recursion_desired = request.metadata.recursion_desired;
+            response.metadata.recursion_available = true;
+            for question in &request.queries {
+                response.add_query(question.clone());
+            }
+            return Ok(QueryResult::Blocked(response));
+        }
 
         // Step 1: Check cache first (for performance)
         if policy.enable_cache {
@@ -115,15 +137,20 @@ impl Pipeline {
             }
         }
 
-        // Step 8: Cache the response
-        if policy.enable_cache && response.metadata.response_code == ResponseCode::NoError {
-            self.cache_response(&request, &response).await?;
-        }
+        // Step 8: Caching is owned by the resolver (including the RFC 8767
+        // stale-refresh store). The pipeline deliberately does not re-cache
+        // here: a stale-served response must never be re-inserted as a fresh
+        // entry, which would reset its expiry and defeat max_stale.
 
         Ok(QueryResult::Resolved(response))
     }
 
-    /// Check cache for existing response
+    /// Check cache for a fresh response. The fresh / stale / miss decision
+    /// comes solely from [`DnsCache::lookup`] (shared with the resolver):
+    /// fresh entries are served here with their remaining TTL; stale
+    /// entries fall through to the resolver, which attempts a bounded
+    /// upstream refresh first and only then serves stale (RFC 8767), so
+    /// the two paths can never diverge.
     async fn check_cache(
         &self,
         request: &Message,
@@ -139,27 +166,32 @@ impl Pipeline {
             question.unwrap().query_type,
         );
 
-        if let Some(entry) = self.cache.get(&key) {
-            if !entry.is_expired(self.cache.ttl_policy()) {
-                // Reconstruct response from cache
-                let mut response =
-                    Message::new(request.metadata.id, MessageType::Response, OpCode::Query);
-                response.metadata.id = request.metadata.id;
-                response.metadata.message_type = MessageType::Response;
-                response.metadata.recursion_desired = request.metadata.recursion_desired;
-                response.metadata.recursion_available = true;
-                response.metadata.response_code = ResponseCode::NoError;
-
-                for q in request.queries.iter() {
-                    response.add_query(q.clone());
+        if let dns_cache::CacheLookup::Fresh(entry) = self.cache.lookup(&key) {
+            // Reconstruct response from cache
+            let mut response =
+                Message::new(request.metadata.id, MessageType::Response, OpCode::Query);
+            response.metadata.id = request.metadata.id;
+            response.metadata.message_type = MessageType::Response;
+            response.metadata.recursion_desired = request.metadata.recursion_desired;
+            response.metadata.recursion_available = true;
+            response.metadata.response_code = if entry.is_negative {
+                match entry.rcode {
+                    Some(3) => ResponseCode::NXDomain,
+                    _ => ResponseCode::NoError,
                 }
+            } else {
+                ResponseCode::NoError
+            };
 
-                for record in entry.records_with_ttl(self.cache.ttl_policy()) {
-                    response.add_answer(record);
-                }
-
-                return Ok(Some(response));
+            for q in request.queries.iter() {
+                response.add_query(q.clone());
             }
+
+            for record in entry.records_with_ttl(self.cache.ttl_policy()) {
+                response.add_answer(record);
+            }
+
+            return Ok(Some(response));
         }
 
         Ok(None)
@@ -285,36 +317,6 @@ impl Pipeline {
         }
 
         Ok(None)
-    }
-
-    /// Cache a successful response
-    async fn cache_response(&self, request: &Message, response: &Message) -> Result<()> {
-        let question = request.queries.first();
-        if question.is_none() {
-            return Ok(());
-        }
-
-        let key = DnsCacheKey::simple(
-            &question.unwrap().name.to_string(),
-            question.unwrap().query_type,
-        );
-
-        let records: Vec<_> = response.answers.to_vec();
-        if records.is_empty() {
-            return Ok(());
-        }
-
-        let ttl = records.iter().map(|r| r.ttl).min().unwrap_or(3600);
-
-        let entry = dns_cache::DnsCacheEntry::new(
-            records, ttl, false, // dnssec_validated - would be set after DNSSEC validation
-            false, // is_negative
-            None,
-        );
-
-        self.cache.insert(key, entry);
-
-        Ok(())
     }
 
     /// Build a blocked response (NXDOMAIN)

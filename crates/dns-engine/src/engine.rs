@@ -9,6 +9,7 @@ use std::time::Duration;
 use std::time::Instant;
 use tracing::{info, warn};
 
+use crate::access_control::build_access_control;
 use crate::context::QueryContext;
 use crate::pipeline::Pipeline;
 use crate::EngineStats;
@@ -65,12 +66,25 @@ impl DnsEngine {
         }
         let filter_engine = Arc::new(FilterEngine::new(filter_index));
 
-        // Initialize cache
-        let cache = Arc::new(DnsCache::new(
-            config.read().dns.cache_size_mb as usize * 1024 * 1024 / 1000, // approximate entries
-            16,
-            dns_cache::TtlPolicy::default(),
-        ));
+        // Initialize cache with TTL policy and negative cache config from config.
+        // The read guard is scoped to this block so it is dropped before
+        // `config` is moved into the struct below.
+        let cache = {
+            let cfg = config.read();
+            let max_entries = (cfg.dns.cache_size_mb as usize * 1024 * 1024 / 1000).max(10000);
+            let ttl_policy = if let Some(ref ttl_config) = cfg.dns.ttl_policy {
+                dns_cache::TtlPolicy::from_config(ttl_config)
+            } else {
+                dns_cache::TtlPolicy::default()
+            };
+            let negative_cache_config = cfg.dns.negative_cache.clone().unwrap_or_default();
+            Arc::new(DnsCache::with_negative_cache_config(
+                max_entries,
+                16,
+                ttl_policy,
+                negative_cache_config,
+            ))
+        };
 
         // Initialize resolver
         let resolver_config = Self::build_resolver_config(&config, cache.clone());
@@ -82,8 +96,12 @@ impl DnsEngine {
         // Initialize policy engine
         let policy_engine = Arc::new(PolicyEngine::new(&config.read()));
 
+        // Initialize access control
+        let access_control = build_access_control(&config.read());
+
         // Initialize pipeline
         let pipeline = Pipeline::new(
+            access_control,
             filter_engine.clone(),
             cache.clone(),
             resolver.clone(),
@@ -423,6 +441,12 @@ impl DnsEngine {
     pub async fn reload_config(&self, config: SanadConfig) -> Result<()> {
         // Update config
         *self.config.write() = config.clone();
+
+        // Honest deferred behavior: the cache TTL policy and negative-cache
+        // ceiling are not applied at runtime. The cache Arc is shared with
+        // the pipeline and this method only has &self, so the live cache
+        // cannot be mutated here; the new values take effect on restart.
+        warn!("TTL policy reload deferred: applies on restart (config stored)");
 
         // Update policy engine
         self.policy_engine.reload(config.clone());

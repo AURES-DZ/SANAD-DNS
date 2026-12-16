@@ -28,6 +28,17 @@
         app:layout_behavior="@string/appbar_scrolling_view_behavior"
         tools:listitem="@layout/item_query_log" />
 
+    <TextView
+        android:id="@+id/tv_empty"
+        style="@style/TextAppearance.SANADDNS.BodyMedium"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:padding="@dimen/padding_lg"
+        android:gravity="center"
+        android:textColor="@color/text_secondary"
+        tools:text="@string/query_log_empty" />
+
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

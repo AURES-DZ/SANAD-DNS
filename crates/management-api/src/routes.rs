@@ -1,16 +1,31 @@
 //! API Routes
 
 use axum::{
+    middleware::from_fn_with_state,
     routing::{delete, get, post, put},
     Router,
 };
+use config_engine::HttpConfig;
+use std::sync::Arc;
 
-use crate::handlers;
+use crate::{handlers, middleware};
 
-pub fn create_routes(state: crate::models::ApiState) -> Router {
-    Router::new()
-        // Health
-        .route("/health", get(handlers::health))
+/// Build the `/api/v1` routes.
+///
+/// Authentication boundary: `/health` is the ONLY public exception (a
+/// liveness probe that returns no config, state, or secrets). Every other
+/// route below is layered with `middleware::require_bearer_auth`, which
+/// rejects with `401` before the handler runs whenever `http.apiToken` is
+/// configured and the `Authorization: Bearer <token>` header is missing or
+/// mismatched. With no token configured the layer passes requests through,
+/// preserving the restricted defaults (loopback bind, CORS denied).
+pub fn create_routes(state: crate::models::ApiState, http_config: &HttpConfig) -> Router {
+    // Public exception: health only.
+    let public = Router::new().route("/health", get(handlers::health));
+
+    // Everything else is protected.
+    let expected_token = Arc::new(http_config.configured_api_token().map(str::to_owned));
+    let protected = Router::new()
         // Stats
         .route("/stats", get(handlers::get_stats))
         .route("/stats/cache", get(handlers::get_cache_stats))
@@ -106,5 +121,10 @@ pub fn create_routes(state: crate::models::ApiState) -> Router {
             "/diagnostics/investigation/:finding_id",
             get(handlers::get_diagnostics_investigation),
         )
-        .with_state(state)
+        .layer(from_fn_with_state(
+            expected_token,
+            middleware::require_bearer_auth,
+        ));
+
+    public.merge(protected).with_state(state)
 }

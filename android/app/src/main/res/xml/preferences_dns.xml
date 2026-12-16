@@ -2,92 +2,54 @@
 <PreferenceScreen xmlns:app="http://schemas.android.com/apk/res-auto">
 
     <PreferenceCategory app:title="@string/upstream_servers">
+
         <EditTextPreference
             app:key="upstream_dns_1"
-            app:title="Upstream DNS 1"
-            app:summary="Primary upstream DNS server (DoH/DoT/DoQ/UDP/TCP)"
-            app:defaultValue="https://dns.adguard.com/dns-query" />
-        
+            app:title="@string/upstream_primary"
+            app:summary="@string/upstream_summary"
+            app:defaultValue="1.1.1.1" />
+
         <EditTextPreference
             app:key="upstream_dns_2"
-            app:title="Upstream DNS 2"
-            app:summary="Secondary upstream DNS server"
-            app:defaultValue="https://dns.adguard.com/dns-query" />
-        
-        <EditTextPreference
-            app:key="bootstrap_dns"
-            app:title="@string/bootstrap_dns"
-            app:summary="Bootstrap DNS for resolving DoH/DoT hostnames"
-            app:defaultValue="9.9.9.9,1.1.1.1" />
-    </PreferenceCategory>
+            app:title="@string/upstream_secondary"
+            app:summary="@string/upstream_summary"
+            app:defaultValue="9.9.9.9" />
 
-    <PreferenceCategory app:title="@string/dnssec_validation">
-        <SwitchPreferenceCompat
-            app:key="dnssec_enabled"
-            app:title="@string/dnssec_validation"
-            app:summary="@string/dnssec_validation_summary"
-            app:defaultValue="true" />
-        
-        <ListPreference
-            app:key="dnssec_mode"
-            app:title="DNSSEC Mode"
-            app:summary="Validation strictness"
-            app:defaultValue="strict"
-            app:entries="@array/dnssec_mode_entries"
-            app:entryValues="@array/dnssec_mode_values" />
     </PreferenceCategory>
 
     <PreferenceCategory app:title="@string/cache_size">
-        <EditTextPreference
-            app:key="cache_max_entries"
-            app:title="Max Cache Entries"
-            app:summary="Maximum number of DNS entries to cache"
-            app:defaultValue="10000" />
-        
-        <EditTextPreference
-            app:key="cache_ttl_min"
-            app:title="@string/cache_ttl_min"
-            app:summary="Minimum TTL override (seconds)"
-            app:defaultValue="60" />
-        
-        <EditTextPreference
-            app:key="cache_ttl_max"
-            app:title="@string/cache_ttl_max"
-            app:summary="Maximum TTL override (seconds)"
-            app:defaultValue="86400" />
-        
+
         <SwitchPreferenceCompat
-            app:key="prefetch_enabled"
-            app:title="@string/prefetch_enabled"
-            app:summary="@string/prefetch_enabled_summary"
+            app:key="cache_enabled"
+            app:title="@string/cache_enabled"
             app:defaultValue="true" />
+
+        <EditTextPreference
+            app:key="cache_size_mb"
+            app:title="@string/cache_size_mb"
+            app:summary="@string/cache_size_mb_summary"
+            app:defaultValue="64" />
+
     </PreferenceCategory>
 
-    <PreferenceCategory app:title="Protocols">
+    <PreferenceCategory app:title="@string/query_log">
+
         <SwitchPreferenceCompat
-            app:key="enable_udp"
-            app:title="UDP"
+            app:key="query_log_enabled"
+            app:title="@string/query_log_enabled"
+            app:summary="@string/query_log_enabled_summary"
             app:defaultValue="true" />
-        
-        <SwitchPreferenceCompat
-            app:key="enable_tcp"
-            app:title="TCP"
-            app:defaultValue="true" />
-        
-        <SwitchPreferenceCompat
-            app:key="enable_doh"
-            app:title="DNS-over-HTTPS (DoH)"
-            app:defaultValue="true" />
-        
-        <SwitchPreferenceCompat
-            app:key="enable_dot"
-            app:title="DNS-over-TLS (DoT)"
-            app:defaultValue="true" />
-        
-        <SwitchPreferenceCompat
-            app:key="enable_doq"
-            app:title="DNS-over-QUIC (DoQ)"
-            app:defaultValue="true" />
+
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="@string/known_limits">
+
+        <Preference
+            app:key="dns_scope_info"
+            app:title="@string/dns_scope_title"
+            app:summary="@string/dns_scope_summary"
+            app:selectable="false" />
+
     </PreferenceCategory>
 
 </PreferenceScreen>

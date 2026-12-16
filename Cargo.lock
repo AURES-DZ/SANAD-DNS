@@ -551,6 +551,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arc-swap",
+ "config-engine",
  "dashmap",
  "dns-protocol",
  "hickory-proto",
@@ -1528,6 +1529,7 @@ dependencies = [
  "query-logger",
  "serde",
  "serde_json",
+ "subtle",
  "tokio",
  "tower 0.4.13",
  "tower-http",

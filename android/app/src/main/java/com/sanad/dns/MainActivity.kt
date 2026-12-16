@@ -5,6 +5,8 @@ import android.os.Bundle
 import android.util.Log
 import android.view.Menu
 import android.view.MenuItem
+import android.view.View
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.snackbar.Snackbar
@@ -12,71 +14,82 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/**
+ * Single-screen home with **one** honest state.
+ *
+ * The primary action starts/stops protection (the VPN service, which owns the
+ * engine). There is no second, competing "start engine" button anymore: the
+ * former `btn_start_stop` started the engine on its own while `btn_vpn` started
+ * the VPN, which produced contradictory states. `btn_vpn` is hidden and the
+ * remaining button reports the real VPN state.
+ *
+ * Numbers shown here come from the engine (`SanadManager.getStats`, snake_case
+ * mapped in [SanadJson]) and from the VPN packet loop
+ * (`SanadVpnService.respondedPacketCount` / `droppedPacketCount`). When the
+ * engine or VPN is not up, the bar says so instead of showing success.
+ */
 class MainActivity : AppCompatActivity() {
 
     private val TAG = "MainActivity"
-    private var sanadManager: SanadManager? = null
-    private var isRunning = false
     private lateinit var binding: com.sanad.dns.databinding.ActivityMainBinding
+    private var manager: SanadManager? = null
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        try {
-            binding = com.sanad.dns.databinding.ActivityMainBinding.inflate(layoutInflater)
-            setContentView(binding.root)
+    private val statsListener = object : SanadManager.OnStatsListener {
+        override fun onStatsUpdate(stats: EngineStats) {
+            runOnUiThread { updateStatsUI(stats) }
+        }
 
-            setSupportActionBar(binding.toolbar)
-
-            sanadManager = SanadManager.getInstance(this)
-
-            setupUI()
-            observeEngineState()
-            refreshStats()
-            updateEngineUI()
-        } catch (e: Throwable) {
-            Log.e(TAG, "onCreate failed", e)
-            throw e
+        override fun onCacheStatsUpdate(stats: CacheStats) {
+            runOnUiThread { updateCacheStatsUI(stats) }
         }
     }
 
-    private fun setupUI() {
-        binding.btnStartStop.setOnClickListener {
-            if (isRunning) {
-                stopEngine()
+    private val vpnPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode == RESULT_OK) {
+                try {
+                    SanadVpnService.startVpn(this)
+                } catch (e: Throwable) {
+                    Log.e(TAG, "Failed to start VPN after consent", e)
+                    snack(getString(R.string.vpn_error, e.message ?: e.javaClass.simpleName))
+                }
             } else {
-                startEngine()
+                snack(getString(R.string.vpn_permission_required))
             }
+            binding.root.postDelayed({ refreshState() }, 500L)
         }
 
-        binding.btnVpn.setOnClickListener {
-            toggleVpn()
-        }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = com.sanad.dns.databinding.ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+        setSupportActionBar(binding.toolbar)
 
-        binding.btnFilterLists.setOnClickListener {
-            safeStartActivity(FilterListsActivity::class.java)
-        }
+        manager = SanadManager.getInstance(this)
+        manager?.addStatsListener(statsListener)
 
-        binding.btnCustomRules.setOnClickListener {
-            safeStartActivity(CustomRulesActivity::class.java)
-        }
+        setupUI()
+        refreshState()
+        refreshStats()
+    }
 
-        binding.btnQueryLog.setOnClickListener {
-            safeStartActivity(QueryLogActivity::class.java)
-        }
+    private fun setupUI() {
+        // One primary action: start/stop protection (VPN + engine).
+        binding.btnStartStop.setOnClickListener { toggleProtection() }
 
-        binding.btnDnsSettings.setOnClickListener {
-            safeStartActivity(DnsSettingsActivity::class.java)
-        }
+        // The old second button would start the VPN in parallel with the
+        // engine button; it is removed from the flow instead of duplicating it.
+        binding.btnVpn.visibility = View.GONE
 
-        binding.btnParentalControl.setOnClickListener {
-            safeStartActivity(ParentalControlActivity::class.java)
-        }
-
-        binding.btnSettings.setOnClickListener {
-            safeStartActivity(SettingsActivity::class.java)
-        }
+        binding.btnFilterLists.setOnClickListener { safeStartActivity(FilterListsActivity::class.java) }
+        binding.btnCustomRules.setOnClickListener { safeStartActivity(CustomRulesActivity::class.java) }
+        binding.btnQueryLog.setOnClickListener { safeStartActivity(QueryLogActivity::class.java) }
+        binding.btnDnsSettings.setOnClickListener { safeStartActivity(DnsSettingsActivity::class.java) }
+        binding.btnParentalControl.setOnClickListener { safeStartActivity(ParentalControlActivity::class.java) }
+        binding.btnSettings.setOnClickListener { safeStartActivity(SettingsActivity::class.java) }
 
         binding.fabRefresh.setOnClickListener {
+            refreshState()
             refreshStats()
         }
     }
@@ -86,103 +99,73 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, cls))
         } catch (e: Throwable) {
             Log.e(TAG, "Failed to start ${cls.simpleName}", e)
-            Snackbar.make(binding.root, "Error: ${e.message}", Snackbar.LENGTH_LONG).show()
+            snack("Error: ${e.message}")
         }
     }
 
-    private fun observeEngineState() {
-        lifecycleScope.launch {
-            sanadManager?.addStatsListener(object : SanadManager.OnStatsListener {
-                override fun onStatsUpdate(stats: SanadManager.EngineStats) {
-                    runOnUiThread { updateStatsUI(stats) }
-                }
-
-                override fun onCacheStatsUpdate(stats: SanadManager.CacheStats) {
-                    runOnUiThread { updateCacheStatsUI(stats) }
-                }
-            })
-        }
-    }
-
-    private fun startEngine() {
-        lifecycleScope.launch {
-            val success = try {
-                sanadManager?.start() ?: false
-            } catch (e: Throwable) {
-                Log.e(TAG, "startEngine failed", e)
-                false
-            }
-            runOnUiThread {
-                isRunning = success
-                updateEngineUI()
-                if (success) {
-                    Snackbar.make(binding.root, "SANAD-DNS started", Snackbar.LENGTH_SHORT).show()
-                } else {
-                    Snackbar.make(binding.root, "Failed to start — check config", Snackbar.LENGTH_LONG).show()
-                }
-            }
-        }
-    }
-
-    private fun stopEngine() {
-        lifecycleScope.launch {
-            try {
-                sanadManager?.stop()
-            } catch (e: Throwable) {
-                Log.e(TAG, "stopEngine failed", e)
-            }
-            runOnUiThread {
-                isRunning = false
-                updateEngineUI()
-                Snackbar.make(binding.root, "SANAD-DNS stopped", Snackbar.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    private fun toggleVpn() {
+    private fun toggleProtection() {
         try {
             if (SanadVpnService.isVpnActive(this)) {
                 SanadVpnService.stopVpn(this)
-                Snackbar.make(binding.root, "VPN stopped", Snackbar.LENGTH_SHORT).show()
+                snack(getString(R.string.protection_stopping))
             } else {
-                SanadVpnService.startVpn(this)
+                val consent = SanadVpnService.prepareIntent(this)
+                if (consent != null) {
+                    vpnPermissionLauncher.launch(consent)
+                } else {
+                    SanadVpnService.startVpn(this)
+                }
             }
         } catch (e: Throwable) {
-            Log.e(TAG, "toggleVpn failed", e)
-            Snackbar.make(binding.root, "VPN error: ${e.message}", Snackbar.LENGTH_LONG).show()
+            Log.e(TAG, "toggleProtection failed", e)
+            snack(getString(R.string.vpn_error, e.message ?: e.javaClass.simpleName))
         }
-        updateEngineUI()
+        binding.root.postDelayed({ refreshState() }, 500L)
     }
 
-    private fun updateEngineUI() {
-        try {
-            if (isRunning) {
-                binding.statusChip.text = getString(R.string.status_running)
-                binding.statusChip.chipBackgroundColor = android.content.res.ColorStateList.valueOf(
-                    getColor(R.color.status_running)
-                )
-                binding.statusChip.setTextColor(getColor(R.color.on_success))
-                binding.btnStartStop.text = getString(R.string.stop)
-                binding.btnStartStop.setIconResource(R.drawable.ic_stop)
-            } else {
-                binding.statusChip.text = getString(R.string.status_stopped)
-                binding.statusChip.chipBackgroundColor = android.content.res.ColorStateList.valueOf(
-                    getColor(R.color.status_stopped)
-                )
-                binding.statusChip.setTextColor(getColor(R.color.on_error))
-                binding.btnStartStop.text = getString(R.string.start)
-                binding.btnStartStop.setIconResource(R.drawable.ic_play)
-            }
+    /** Renders the one true state: VPN up or not, plus the packet counters. */
+    private fun refreshState() {
+        val vpnActive = SanadVpnService.isVpnActive(this)
+        val engineRunning = manager?.isRunning() == true
 
-            val vpnActive = SanadVpnService.isVpnActive(this)
-            binding.btnVpn.text = if (vpnActive) "Stop VPN" else "Start VPN"
-            binding.btnVpn.setIconResource(if (vpnActive) R.drawable.ic_vpn_off else R.drawable.ic_vpn)
-        } catch (e: Throwable) {
-            Log.e(TAG, "updateEngineUI failed", e)
+        binding.statusChip.text = getString(
+            if (vpnActive) R.string.status_running else R.string.status_stopped
+        )
+        binding.statusChip.chipBackgroundColor = android.content.res.ColorStateList.valueOf(
+            getColor(if (vpnActive) R.color.status_running else R.color.status_stopped)
+        )
+        binding.statusChip.setTextColor(
+            getColor(if (vpnActive) R.color.on_success else R.color.on_error)
+        )
+
+        binding.btnStartStop.text = getString(
+            if (vpnActive) R.string.stop_protection else R.string.start_protection
+        )
+        binding.btnStartStop.setIconResource(if (vpnActive) R.drawable.ic_stop else R.drawable.ic_play)
+
+        val responded = SanadVpnService.respondedPacketCount()
+        val dropped = SanadVpnService.droppedPacketCount()
+        val lastError = SanadVpnService.lastPacketError()
+
+        val detail = StringBuilder()
+        detail.append(getString(R.string.vpn_counters, responded, dropped))
+        detail.append('\n')
+        when {
+            vpnActive && engineRunning ->
+                detail.append(getString(R.string.engine_running, manager?.configPath() ?: ""))
+            vpnActive ->
+                detail.append(getString(R.string.engine_state_unknown))
+            else ->
+                detail.append(getString(R.string.protection_off_detail))
         }
+        if (!lastError.isNullOrBlank()) {
+            detail.append('\n')
+            detail.append(getString(R.string.vpn_last_error, lastError))
+        }
+        binding.tvVpnStatus.text = detail.toString()
     }
 
-    private fun updateStatsUI(stats: SanadManager.EngineStats) {
+    private fun updateStatsUI(stats: EngineStats) {
         try {
             binding.tvTotalQueries.text = formatNumber(stats.totalQueries)
             binding.tvBlocked.text = formatNumber(stats.blocked)
@@ -192,7 +175,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun updateCacheStatsUI(stats: SanadManager.CacheStats) {
+    private fun updateCacheStatsUI(stats: CacheStats) {
         try {
             binding.tvCacheHitRate.text = String.format("%.1f%%", stats.hitRate * 100)
         } catch (e: Throwable) {
@@ -203,10 +186,9 @@ class MainActivity : AppCompatActivity() {
     private fun refreshStats() {
         lifecycleScope.launch {
             try {
-                val stats = withContext(Dispatchers.IO) { sanadManager?.getStats() }
+                val stats = withContext(Dispatchers.IO) { manager?.getStats() }
                 stats?.let { updateStatsUI(it) }
-
-                val cacheStats = withContext(Dispatchers.IO) { sanadManager?.getCacheStats() }
+                val cacheStats = withContext(Dispatchers.IO) { manager?.getCacheStats() }
                 cacheStats?.let { updateCacheStatsUI(it) }
             } catch (e: Throwable) {
                 Log.e(TAG, "refreshStats failed", e)
@@ -222,6 +204,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun snack(message: String) {
+        Snackbar.make(binding.root, message, Snackbar.LENGTH_LONG).show()
+    }
+
     override fun onCreateOptionsMenu(menu: Menu?): Boolean {
         menuInflater.inflate(R.menu.menu_main, menu)
         return true
@@ -233,29 +219,18 @@ class MainActivity : AppCompatActivity() {
                 safeStartActivity(AboutActivity::class.java)
                 true
             }
-            R.id.action_export_config -> {
-                exportConfig()
-                true
-            }
-            R.id.action_import_config -> {
-                importConfig()
-                true
-            }
             else -> super.onOptionsItemSelected(item)
         }
     }
 
-    private fun exportConfig() {
-        Snackbar.make(binding.root, "Export config - TODO", Snackbar.LENGTH_SHORT).show()
-    }
-
-    private fun importConfig() {
-        Snackbar.make(binding.root, "Import config - TODO", Snackbar.LENGTH_SHORT).show()
-    }
-
     override fun onResume() {
         super.onResume()
+        refreshState()
         refreshStats()
-        updateEngineUI()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        manager?.removeStatsListener(statsListener)
     }
 }

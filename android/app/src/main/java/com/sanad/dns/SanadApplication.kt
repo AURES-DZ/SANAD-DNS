@@ -14,6 +14,11 @@ class SanadApplication : Application() {
     override fun onCreate() {
         super.onCreate()
 
+        // Wire the singleton getInstance() promises: it throws
+        // IllegalStateException when INSTANCE was never set, and nothing
+        // called initialize() before, so any future caller would crash.
+        initialize(this)
+
         // Initialize Timber for logging
         if (BuildConfig.DEBUG) {
             Timber.plant(Timber.DebugTree())

@@ -60,7 +60,20 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Run Clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: |
+          cargo clippy --all-targets --all-features -- -D warnings 2>&1 | tee clippy.log; exit ${PIPESTATUS[0]}
+        continue-on-error: false
+      - name: Summarize Clippy output
+        if: always()
+        run: |
+          if [ -f clippy.log ]; then
+            tail -200 clippy.log
+            echo "---" >> "$GITHUB_STEP_SUMMARY"
+            echo "## Clippy Output (last 200 lines)" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            tail -200 clippy.log >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Build (release)
         run: cargo build --verbose --target ${{ matrix.target }} --release
@@ -68,7 +81,7 @@ jobs:
 
       - name: Run tests
         if: matrix.target == 'x86_64-unknown-linux-gnu'
-        run: cargo test --verbose --target ${{ matrix.target }} --release --workspace --lib
+        run: cargo test --verbose --target ${{ matrix.target }} --release --workspace --lib -- --nocapture
 
       - name: Run doc tests
         if: matrix.target == 'x86_64-unknown-linux-gnu'
@@ -159,7 +172,20 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Run Clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: |
+          cargo clippy --all-targets --all-features -- -D warnings 2>&1 | tee clippy.log; exit ${PIPESTATUS[0]}
+        continue-on-error: false
+      - name: Summarize Clippy output
+        if: always()
+        run: |
+          if [ -f clippy.log ]; then
+            tail -200 clippy.log
+            echo "---" >> "$GITHUB_STEP_SUMMARY"
+            echo "## Clippy Output (last 200 lines)" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            tail -200 clippy.log >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   # ============================================================
   # Documentation
@@ -184,7 +210,20 @@ jobs:
           key: ${{ runner.os }}-cargo-docs-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Build documentation
-        run: cargo doc --no-deps --document-private-items --workspace
+        run: |
+          cargo doc --no-deps --document-private-items --workspace 2>&1 | tee doc.log; exit ${PIPESTATUS[0]}
+        continue-on-error: false
+      - name: Summarize Documentation output
+        if: always()
+        run: |
+          if [ -f doc.log ]; then
+            tail -200 doc.log
+            echo "---" >> "$GITHUB_STEP_SUMMARY"
+            echo "## Documentation Build Output (last 200 lines)" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            tail -200 doc.log >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Deploy to GitHub Pages
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -346,6 +385,14 @@ jobs:
             -keyalg RSA -keysize 2048 -validity 10000 \
             -dname "CN=SANAD-DNS CI, OU=Development, O=SANAD-DNS, C=DZ"
 
+      # JVM unit tests: VPN packet parsing/routing (DnsPacketProcessorTest),
+      # the JNI JSON contracts (SanadJsonTest) and the engine config writer
+      # (SanadEngineConfigTest). Pure JVM with fakes: no device or emulator is
+      # involved and no real-device behaviour is claimed.
+      - name: Run Android JVM unit tests
+        working-directory: android
+        run: gradle testDebugUnitTest --no-daemon --stacktrace
+
       - name: Build Debug APK
         working-directory: android
         run: |
@@ -366,10 +413,31 @@ jobs:
           APK=android/app/build/outputs/apk/debug/app-debug.apk
           test -s "$APK"
           "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION/apksigner" verify --verbose "$APK"
+          "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION/apksigner" verify --print-certs "$APK"
           "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION/aapt" dump badging "$APK"
           for abi in arm64-v8a armeabi-v7a x86_64 x86; do
             unzip -l "$APK" | grep -q "lib/$abi/libsanad_android.so"
           done
+
+      # Publish the exact bytes the user is asked to install: size, sha256,
+      # signing certificate and package id, read from the built artifacts.
+      - name: Record APK identity in the job summary
+        run: |
+          APK=android/app/build/outputs/apk/debug/app-debug.apk
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION"
+          {
+            echo "### Debug APK"
+            echo ""
+            echo '```'
+            sha256sum "$APK"
+            stat -c '%s bytes' "$APK"
+            "$BUILD_TOOLS/apksigner" verify --print-certs "$APK" | grep -E 'Signer #1'
+            "$BUILD_TOOLS/aapt" dump badging "$APK" | head -1
+            echo '```'
+            echo ""
+            echo "Debug-signed with the temporary CI key - not a release build."
+            echo "Install with: adb install -r app-debug.apk"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # ===== Upload Artifact =====
       - name: Upload Debug APK

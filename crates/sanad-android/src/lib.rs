@@ -520,13 +520,21 @@ pub extern "system" fn Java_com_sanad_dns_SanadCore_addCustomRule<'local>(
 
     let _rule = config_engine::FilterRuleConfig {
         rule_type: config_engine::FilterRuleType::Domain,
-        pattern,
+        pattern: pattern.clone(),
         action: parse_filter_action(&action),
         comment: Some(comment),
     };
 
-    // Stub: FilterEngine.add_rule not yet exposed; rule accepted
-    true
+    // Not implemented. The engine builds its filter index in
+    // `SanadDnsEngine::new` and `reload_config` does not rebuild it, so a rule
+    // pushed here could never take effect. Returning `true` (as this used to)
+    // made the app report a rule that did not exist. The app manages rules in
+    // its own config (`filtering.customRules`) instead.
+    tracing::warn!(
+        pattern = %pattern,
+        "addCustomRule: not implemented in the JNI bridge; returning false"
+    );
+    false
 }
 
 /// Remove custom filter rule by index
@@ -539,11 +547,20 @@ pub extern "system" fn Java_com_sanad_dns_SanadCore_removeCustomRule<'local>(
 ) -> jboolean {
     let _engine = unsafe { ENGINE_PTR.as_ref() };
     let _runtime = unsafe { RUNTIME_PTR.as_ref() };
-    let _index = index as usize;
 
-    // Stub: FilterEngine.remove_rule not yet exposed
-    true
+    // Not implemented: no index mutation is exposed and `reload_config` does
+    // not rebuild the filter index. Returning `true` here reported success for
+    // a rule that never existed.
+    tracing::warn!(index, "removeCustomRule: not implemented; returning false");
+    false
 }
+
+/// Explicit "unsupported" answer for `getCustomRules`.
+///
+/// The JNI rule list was a stub returning `[]`, which the app could not tell
+/// apart from "no rules configured". Rules are stored by the app and rendered
+/// into `filtering.customRules` of the generated `sanad.yaml`.
+const NO_CUSTOM_RULES_JNI: &str = r#"{"unsupported":true,"reason":"custom rules live in the app config (filtering.customRules), not behind this JNI call"}"#;
 
 /// Get custom rules list
 #[no_mangle]
@@ -554,8 +571,9 @@ pub extern "system" fn Java_com_sanad_dns_SanadCore_getCustomRules<'local>(
 ) -> jstring {
     let _engine = unsafe { ENGINE_PTR.as_ref() };
 
-    // Stub: FilterEngine.custom_rules not yet exposed
-    run_jni(&mut env, |env| env.new_string("[]").unwrap().into_raw())
+    run_jni(&mut env, |env| {
+        env.new_string(NO_CUSTOM_RULES_JNI).unwrap().into_raw()
+    })
 }
 
 /// Update filter list
@@ -568,11 +586,17 @@ pub extern "system" fn Java_com_sanad_dns_SanadCore_updateFilterList<'local>(
 ) -> jboolean {
     let _engine = unsafe { ENGINE_PTR.as_ref() };
     let _runtime = unsafe { RUNTIME_PTR.as_ref() };
-    let _list_name = list_name;
 
-    // Stub: FilterEngine.update_list not yet implemented
-    true
+    // Not implemented: `filtering.filterLists` is parsed from config and then
+    // ignored by `SanadDnsEngine::new`, and there is no list downloader/
+    // updater reachable from this bridge. Returning `true` claimed a list was
+    // enabled when nothing was loaded.
+    tracing::warn!("updateFilterList: not implemented; returning false");
+    false
 }
+
+/// Explicit "unsupported" answer for `getFilterLists`.
+const NO_FILTER_LISTS_JNI: &str = r#"{"unsupported":true,"reason":"filter lists are not indexed by the engine in this build; add domains as custom rules"}"#;
 
 /// Get filter lists
 #[no_mangle]
@@ -583,8 +607,9 @@ pub extern "system" fn Java_com_sanad_dns_SanadCore_getFilterLists<'local>(
 ) -> jstring {
     let _engine = unsafe { ENGINE_PTR.as_ref() };
 
-    // Stub: FilterEngine.filter_lists not yet exposed
-    run_jni(&mut env, |env| env.new_string("[]").unwrap().into_raw())
+    run_jni(&mut env, |env| {
+        env.new_string(NO_FILTER_LISTS_JNI).unwrap().into_raw()
+    })
 }
 
 /// Parse filter action from string

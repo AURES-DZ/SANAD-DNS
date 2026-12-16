@@ -164,12 +164,14 @@ pub fn validate_report(report: &Value) -> Result<ValidationResult> {
     })
 }
 
+#[allow(clippy::ptr_arg)]
 fn check_required_field(obj: &Value, field: &str, errors: &mut Vec<String>) {
     if obj.get(field).is_none() {
         errors.push(format!("Missing required field: {}", field));
     }
 }
 
+#[allow(clippy::ptr_arg)]
 fn validate_metadata(metadata: &Value, errors: &mut Vec<String>, warnings: &mut Vec<String>) {
     check_required_field(metadata, "schema_version", errors);
     check_required_field(metadata, "application_version", errors);
@@ -189,6 +191,7 @@ fn validate_metadata(metadata: &Value, errors: &mut Vec<String>, warnings: &mut 
     }
 }
 
+#[allow(clippy::ptr_arg)]
 fn validate_findings(findings: &[Value], errors: &mut Vec<String>, warnings: &mut Vec<String>) {
     const MAX_FINDINGS: usize = 20;
 
@@ -205,6 +208,7 @@ fn validate_findings(findings: &[Value], errors: &mut Vec<String>, warnings: &mu
     }
 }
 
+#[allow(clippy::ptr_arg)]
 fn validate_finding(
     finding: &Value,
     index: usize,
@@ -287,6 +291,7 @@ fn validate_finding(
     }
 }
 
+#[allow(clippy::ptr_arg)]
 fn validate_evidence(evidence: &[Value], errors: &mut Vec<String>, _warnings: &mut Vec<String>) {
     for (i, ev) in evidence.iter().enumerate() {
         let prefix = format!("evidence[{}]", i);
@@ -312,6 +317,7 @@ fn validate_evidence(evidence: &[Value], errors: &mut Vec<String>, _warnings: &m
     }
 }
 
+#[allow(clippy::ptr_arg)]
 fn validate_recommendations(recs: &[Value], errors: &mut Vec<String>, _warnings: &mut Vec<String>) {
     for (i, rec) in recs.iter().enumerate() {
         let _prefix = format!("recommendations[{}]", i);

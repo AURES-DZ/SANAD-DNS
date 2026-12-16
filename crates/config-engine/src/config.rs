@@ -36,6 +36,54 @@ pub struct SanadConfig {
     pub http3: Http3Config,
 }
 
+/// DoH (DNS over HTTPS) Server Configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DohConfig {
+    #[serde(default = "default_doh_port")]
+    pub port: u16,
+    #[serde(default = "default_doh_path")]
+    pub path: String,
+    #[serde(default)]
+    pub tls_config: Option<TlsConfig>,
+}
+
+/// DoT (DNS over TLS) Server Configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DotConfig {
+    #[serde(default = "default_dot_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub tls_config: Option<TlsConfig>,
+}
+
+/// DoQ (DNS over QUIC) Server Configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DoqConfig {
+    #[serde(default = "default_doq_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub tls_config: Option<TlsConfig>,
+}
+
+fn default_doh_port() -> u16 {
+    443
+}
+
+fn default_doh_path() -> String {
+    "/dns-query".to_string()
+}
+
+fn default_dot_port() -> u16 {
+    853
+}
+
+fn default_doq_port() -> u16 {
+    853
+}
+
 /// DNS Server Configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,9 +105,15 @@ pub struct DnsConfig {
     #[serde(default)]
     pub enable_doh: bool,
     #[serde(default)]
+    pub doh: DohConfig,
+    #[serde(default)]
     pub enable_dot: bool,
     #[serde(default)]
+    pub dot: DotConfig,
+    #[serde(default)]
     pub enable_doq: bool,
+    #[serde(default)]
+    pub doq: DoqConfig,
     #[serde(default)]
     pub enable_dnscrypt: bool,
     #[serde(default)]
@@ -70,6 +124,13 @@ pub struct DnsConfig {
     pub allowed_clients: Vec<String>,
     #[serde(default)]
     pub disallowed_clients: Vec<String>,
+
+    /// TTL and serve-stale policy (RFC 8767)
+    #[serde(default)]
+    pub ttl_policy: Option<TtlPolicyConfig>,
+    /// Negative cache ceiling configuration
+    #[serde(default)]
+    pub negative_cache: Option<NegativeCacheConfig>,
 }
 
 fn default_upstream_selection() -> UpstreamSelection {
@@ -78,6 +139,34 @@ fn default_upstream_selection() -> UpstreamSelection {
 
 fn default_cache_size_mb() -> u64 {
     64
+}
+
+impl Default for DohConfig {
+    fn default() -> Self {
+        Self {
+            port: default_doh_port(),
+            path: default_doh_path(),
+            tls_config: None,
+        }
+    }
+}
+
+impl Default for DotConfig {
+    fn default() -> Self {
+        Self {
+            port: default_dot_port(),
+            tls_config: None,
+        }
+    }
+}
+
+impl Default for DoqConfig {
+    fn default() -> Self {
+        Self {
+            port: default_doq_port(),
+            tls_config: None,
+        }
+    }
 }
 
 impl Default for DnsConfig {
@@ -97,13 +186,18 @@ impl Default for DnsConfig {
             enable_dnssec: false,
             dnssec_validation_mode: DnssecValidationMode::None,
             enable_doh: true,
+            doh: DohConfig::default(),
             enable_dot: true,
+            dot: DotConfig::default(),
             enable_doq: true,
+            doq: DoqConfig::default(),
             enable_dnscrypt: false,
             ratelimit: None,
             rebinding_protection: true,
             allowed_clients: Vec::new(),
             disallowed_clients: Vec::new(),
+            ttl_policy: None,
+            negative_cache: None,
         }
     }
 }
@@ -655,6 +749,13 @@ impl Default for TlsConfig {
     }
 }
 
+/// Minimum length for a configured management API bearer token.
+///
+/// A token that is set (non-empty) but shorter than this is rejected by
+/// the config validator instead of silently protecting the API with a
+/// guessable secret.
+pub const MIN_API_TOKEN_LEN: usize = 16;
+
 /// HTTP Configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -671,17 +772,46 @@ pub struct HttpConfig {
     pub cors_enabled: bool,
     #[serde(default)]
     pub cors_origins: Vec<String>,
+    /// Bearer token required by the management API (`Authorization: Bearer <token>`).
+    ///
+    /// Backward compatible: `None` (field absent) or an empty string means
+    /// no token is configured and behavior is unchanged from before this
+    /// field existed. That pass-through is only safe under the restricted
+    /// defaults kept here -- loopback bind (`127.0.0.1`, see `Default`) and
+    /// CORS disabled by default (`cors_enabled = false`, no origins). Never
+    /// bind this API to a non-loopback address without setting a token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_token: Option<String>,
+}
+
+impl HttpConfig {
+    /// The configured API token, if authentication is enabled.
+    ///
+    /// Returns `None` when no token is set (`None` or empty string), which
+    /// preserves the pre-token behavior exactly.
+    pub fn configured_api_token(&self) -> Option<&str> {
+        self.api_token.as_deref().filter(|token| !token.is_empty())
+    }
+
+    /// Whether the management API requires a bearer token.
+    pub fn auth_required(&self) -> bool {
+        self.configured_api_token().is_some()
+    }
 }
 
 impl Default for HttpConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            listen_address: "0.0.0.0".to_string(),
+            // Restricted default: loopback only. Remote access is never
+            // opened by default; binding elsewhere requires an explicit
+            // listen_address (and should set api_token).
+            listen_address: "127.0.0.1".to_string(),
             port: 8080,
             tls_config: None,
-            cors_enabled: true,
-            cors_origins: vec!["*".to_string()],
+            cors_enabled: false,
+            cors_origins: Vec::new(),
+            api_token: None,
         }
     }
 }
@@ -715,6 +845,12 @@ pub struct RateLimitConfig {
     pub burst: u32,
     #[serde(default)]
     pub per_client: bool,
+    /// Max concurrently pending (in-flight) requests per client subnet
+    /// (IPv4 /24, IPv6 /64), enforced by the protocol-layer guard in all
+    /// transports. `0` disables the pending cap (unlimited). Backward
+    /// compatible: configs without this field get the safe default.
+    #[serde(default = "default_max_pending_per_subnet")]
+    pub max_pending_per_subnet: u32,
 }
 
 fn default_queries_per_sec() -> u32 {
@@ -725,12 +861,186 @@ fn default_burst() -> u32 {
     2000
 }
 
+fn default_max_pending_per_subnet() -> u32 {
+    256
+}
+
 impl Default for RateLimitConfig {
     fn default() -> Self {
         Self {
             queries_per_sec: 1000,
             burst: 2000,
             per_client: true,
+            max_pending_per_subnet: default_max_pending_per_subnet(),
         }
+    }
+}
+
+fn default_min_ttl() -> u32 {
+    1
+}
+
+fn default_max_ttl() -> u32 {
+    86400
+}
+
+fn default_negative_ttl() -> u32 {
+    300
+}
+
+fn default_stale_refresh_timeout_ms() -> u64 {
+    1800
+}
+
+fn default_stale_response_ttl_secs() -> u32 {
+    30
+}
+
+fn default_stale_failure_throttle_secs() -> u64 {
+    300
+}
+
+fn default_cname_ttl() -> u32 {
+    3600
+}
+
+fn default_wildcard_ttl() -> u32 {
+    3600
+}
+
+fn default_referral_ttl() -> u32 {
+    3600
+}
+
+/// TTL and serve-stale policy configuration (RFC 8767)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtlPolicyConfig {
+    /// Minimum TTL to enforce (seconds)
+    #[serde(default = "default_min_ttl")]
+    pub min_ttl: u32,
+    /// Maximum TTL to enforce (seconds)
+    #[serde(default = "default_max_ttl")]
+    pub max_ttl: u32,
+    /// TTL for negative responses (NXDOMAIN, NODATA) in seconds
+    #[serde(default = "default_negative_ttl")]
+    pub negative_ttl: u32,
+    /// Enable serve-stale (RFC 8767)
+    #[serde(default = "default_true")]
+    pub serve_stale_enabled: bool,
+    /// Maximum stale window in seconds, measured from expiry (insert +
+    /// effective TTL), not from insertion. Hard-capped at 604800s (7 days)
+    /// in dns-cache. When None, expired entries are never served stale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_ttl: Option<u32>,
+    /// Maximum time to wait for upstream refresh before serving stale (milliseconds)
+    /// This implements the RFC 8767 "stale-while-revalidate" behavior
+    #[serde(default = "default_stale_refresh_timeout_ms")]
+    pub stale_refresh_timeout_ms: u64,
+    /// TTL (seconds) stamped on records served stale (clipped; default 30)
+    #[serde(default = "default_stale_response_ttl_secs")]
+    pub stale_response_ttl_secs: u32,
+    /// Minimum seconds between upstream rechecks for the same key after a
+    /// failed stale refresh (default 300)
+    #[serde(default = "default_stale_failure_throttle_secs")]
+    pub stale_failure_throttle_secs: u64,
+    /// TTL for CNAME chains in seconds
+    #[serde(default = "default_cname_ttl")]
+    pub cname_ttl: u32,
+    /// Respect authoritative TTL (don't override)
+    #[serde(default = "default_true")]
+    pub respect_authoritative: bool,
+    /// TTL for wildcard responses
+    #[serde(default = "default_wildcard_ttl")]
+    pub wildcard_ttl: u32,
+    /// TTL for referral responses
+    #[serde(default = "default_referral_ttl")]
+    pub referral_ttl: u32,
+}
+
+// Manual Default mirroring the serde field defaults (and dns-cache's
+// TtlPolicy::default()), like RateLimitConfig above: the derived Default
+// would zero every numeric field and silently disable serve-stale timers.
+impl Default for TtlPolicyConfig {
+    fn default() -> Self {
+        Self {
+            min_ttl: default_min_ttl(),
+            max_ttl: default_max_ttl(),
+            negative_ttl: default_negative_ttl(),
+            serve_stale_enabled: true,
+            stale_ttl: Some(86400),
+            stale_refresh_timeout_ms: default_stale_refresh_timeout_ms(),
+            stale_response_ttl_secs: default_stale_response_ttl_secs(),
+            stale_failure_throttle_secs: default_stale_failure_throttle_secs(),
+            cname_ttl: default_cname_ttl(),
+            respect_authoritative: true,
+            wildcard_ttl: default_wildcard_ttl(),
+            referral_ttl: default_referral_ttl(),
+        }
+    }
+}
+
+/// Negative cache ceiling configuration
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct NegativeCacheConfig {
+    /// Maximum number of negative cache entries (0 = unlimited, uses global cache size)
+    #[serde(default)]
+    pub max_entries: usize,
+    /// Maximum memory for negative cache in bytes (0 = unlimited)
+    #[serde(default)]
+    pub max_memory_bytes: usize,
+    /// Maximum TTL for negative entries in seconds (0 = use global negative_ttl)
+    #[serde(default)]
+    pub max_negative_ttl: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ratelimit_max_pending_defaults_when_field_absent() {
+        // Backward-compatible: YAML written before maxPendingPerSubnet
+        // existed must still load, with the safe default pending cap.
+        let cfg: RateLimitConfig =
+            serde_yaml::from_str("queriesPerSec: 10\nburst: 20\nperClient: true\n").unwrap();
+        assert_eq!(cfg.queries_per_sec, 10);
+        assert_eq!(cfg.max_pending_per_subnet, 256);
+    }
+
+    #[test]
+    fn test_ratelimit_max_pending_explicit_value_and_zero_unlimited() {
+        let cfg: RateLimitConfig = serde_yaml::from_str("maxPendingPerSubnet: 7\n").unwrap();
+        assert_eq!(cfg.max_pending_per_subnet, 7);
+
+        let cfg: RateLimitConfig = serde_yaml::from_str("maxPendingPerSubnet: 0\n").unwrap();
+        assert_eq!(cfg.max_pending_per_subnet, 0);
+
+        assert_eq!(RateLimitConfig::default().max_pending_per_subnet, 256);
+    }
+
+    #[test]
+    fn test_ttl_policy_defaults_when_fields_absent() {
+        // Serde defaults must mirror dns-cache's TtlPolicy::default():
+        // a ttlPolicy block that omits a field keeps the shared default
+        // instead of failing to compile/load or falling back to zero.
+        let cfg: TtlPolicyConfig = serde_yaml::from_str("{}\n").unwrap();
+        assert_eq!(cfg.min_ttl, 1);
+        assert_eq!(cfg.max_ttl, 86400);
+        assert_eq!(cfg.negative_ttl, 300);
+        assert_eq!(cfg.stale_refresh_timeout_ms, 1800);
+        assert_eq!(cfg.stale_response_ttl_secs, 30);
+        assert_eq!(cfg.stale_failure_throttle_secs, 300);
+        // Programmatic Default mirrors the serde defaults.
+        let cfg = TtlPolicyConfig::default();
+        assert_eq!(cfg.stale_response_ttl_secs, 30);
+        assert_eq!(cfg.stale_failure_throttle_secs, 300);
+        assert_eq!(cfg.min_ttl, 1);
+        assert_eq!(cfg.cname_ttl, 3600);
+        assert_eq!(cfg.wildcard_ttl, 3600);
+        assert_eq!(cfg.referral_ttl, 3600);
+        assert!(cfg.serve_stale_enabled);
+        assert!(cfg.respect_authoritative);
     }
 }

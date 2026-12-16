@@ -1,22 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <!-- Include shared preferences for settings -->
+    <!-- Only files this build actually creates: the prefs and the generated
+         engine config. The previous file listed sanad.db/-wal/-shm, which no
+         code in this app creates. The query log is deliberately not backed up. -->
     <include domain="sharedpref" path="sanad_prefs.xml" />
-    
-    <!-- Include database files -->
-    <include domain="database" path="sanad.db" />
-    <include domain="database" path="sanad.db-wal" />
-    <include domain="database" path="sanad.db-shm" />
-    
-    <!-- Include config files in files directory -->
     <include domain="file" path="sanad.yaml" />
-    <include domain="file" path="sanad.yaml.bak" />
-    
-    <!-- Exclude cache and temporary files -->
-    <exclude domain="file" path="cache/" />
-    <exclude domain="file" path="tmp/" />
-    <exclude domain="file" path="logs/" />
-    <exclude domain="database" path="query_log.db" />
-    <exclude domain="database" path="query_log.db-wal" />
-    <exclude domain="database" path="query_log.db-shm" />
+    <exclude domain="cache" path="." />
 </full-backup-content>

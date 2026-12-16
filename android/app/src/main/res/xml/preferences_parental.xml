@@ -2,69 +2,19 @@
 <PreferenceScreen xmlns:app="http://schemas.android.com/apk/res-auto">
 
     <PreferenceCategory app:title="@string/parental_control">
-        <SwitchPreferenceCompat
-            app:key="parental_enabled"
-            app:title="Enable Parental Control"
-            app:summary="Block adult content and enforce safe search"
-            app:defaultValue="false" />
-        
-        <SwitchPreferenceCompat
-            app:key="safe_search_enforced"
-            app:title="@string/safe_search"
-            app:summary="@string/safe_search_summary"
-            app:defaultValue="true" />
-        
-        <ListPreference
-            app:key="parental_level"
-            app:title="Protection Level"
-            app:summary="Select filtering strictness"
-            app:defaultValue="moderate"
-            app:entries="@array/parental_level_entries"
-            app:entryValues="@array/parental_level_values" />
-    </PreferenceCategory>
 
-    <PreferenceCategory app:title="@string/blocked_services">
-        <SwitchPreferenceCompat
-            app:key="block_social_media"
-            app:title="Block Social Media"
-            app:summary="Block Facebook, Twitter, Instagram, TikTok, etc."
-            app:defaultValue="false" />
-        
-        <SwitchPreferenceCompat
-            app:key="block_gaming"
-            app:title="Block Gaming"
-            app:summary="Block gaming platforms and stores"
-            app:defaultValue="false" />
-        
-        <SwitchPreferenceCompat
-            app:key="block_streaming"
-            app:title="Block Streaming"
-            app:summary="Block video/music streaming services"
-            app:defaultValue="false" />
-        
-        <SwitchPreferenceCompat
-            app:key="block_gambling"
-            app:title="Block Gambling"
-            app:summary="Block gambling and betting sites"
-            app:defaultValue="true" />
-        
-        <SwitchPreferenceCompat
-            app:key="block_adult"
-            app:title="Block Adult Content"
-            app:summary="Block pornographic and adult sites"
-            app:defaultValue="true" />
-    </PreferenceCategory>
+        <Preference
+            app:key="parental_scope_info"
+            app:title="@string/parental_scope_title"
+            app:summary="@string/parental_scope_summary"
+            app:selectable="false" />
 
-    <PreferenceCategory app:title="Schedules">
         <Preference
-            app:key="schedule_bedtime"
-            app:title="Bedtime Schedule"
-            app:summary="Set time when stricter filtering applies" />
-        
-        <Preference
-            app:key="schedule_school"
-            app:title="School Hours"
-            app:summary="Set school hours with custom filtering" />
+            app:key="parental_scope_next"
+            app:title="@string/parental_next_title"
+            app:summary="@string/parental_next_summary"
+            app:selectable="false" />
+
     </PreferenceCategory>
 
 </PreferenceScreen>

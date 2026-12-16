@@ -34,77 +34,83 @@ class SanadCore {
         }
     }
 
-    companion object {
-        // Native method declarations matching the Rust JNI exports
-        @Suppress("UNUSED_PARAMETER")
-        private external fun initEngine(configPath: String): Long
+    // Native method declarations matching the Rust JNI exports.
+    //
+    // These MUST be declared on SanadCore itself, not in a companion object:
+    // the Rust cdylib exports Java_com_sanad_dns_SanadCore_* symbols, and the
+    // JNI mangling derives the class part from the declaring class. Declaring
+    // them in `SanadCore.Companion` made the runtime look for
+    // Java_com_sanad_dns_SanadCore_00024Companion_* symbols that do not exist,
+    // so the first native call threw UnsatisfiedLinkError. Guarded by
+    // SanadCoreJniBindingTest (pure JVM, runs in CI without a device).
+    @Suppress("UNUSED_PARAMETER")
+    private external fun initEngine(configPath: String): Long
 
-        @Suppress("UNUSED_PARAMETER")
-        private external fun shutdownEngine(handle: Long)
+    @Suppress("UNUSED_PARAMETER")
+    private external fun shutdownEngine(handle: Long)
 
-        @Suppress("UNUSED_PARAMETER")
-        private external fun processQuery(handle: Long, queryBytes: ByteArray, clientIp: String, protocol: Int): ByteArray
+    @Suppress("UNUSED_PARAMETER")
+    private external fun processQuery(handle: Long, queryBytes: ByteArray, clientIp: String, protocol: Int): ByteArray
 
-        @Suppress("UNUSED_PARAMETER")
-        private external fun getStats(handle: Long): String
+    @Suppress("UNUSED_PARAMETER")
+    private external fun getStats(handle: Long): String
 
-        @Suppress("UNUSED_PARAMETER")
-        private external fun getCacheStats(handle: Long): String
+    @Suppress("UNUSED_PARAMETER")
+    private external fun getCacheStats(handle: Long): String
 
-        @Suppress("UNUSED_PARAMETER")
-        private external fun getFilterStats(handle: Long): String
+    @Suppress("UNUSED_PARAMETER")
+    private external fun getFilterStats(handle: Long): String
 
-        @Suppress("UNUSED_PARAMETER")
-        private external fun reloadConfig(handle: Long, configPath: String): Boolean
+    @Suppress("UNUSED_PARAMETER")
+    private external fun reloadConfig(handle: Long, configPath: String): Boolean
 
-        @Suppress("UNUSED_PARAMETER")
-        private external fun clearCache(handle: Long): Boolean
+    @Suppress("UNUSED_PARAMETER")
+    private external fun clearCache(handle: Long): Boolean
 
-        @Suppress("UNUSED_PARAMETER")
-        private external fun prefetchDomains(handle: Long, domains: Array<String>): Boolean
+    @Suppress("UNUSED_PARAMETER")
+    private external fun prefetchDomains(handle: Long, domains: Array<String>): Boolean
 
-        @Suppress("UNUSED_PARAMETER")
-        private external fun queryLog(handle: Long, limit: Int, offset: Int, clientIp: String, domain: String): String
+    @Suppress("UNUSED_PARAMETER")
+    private external fun queryLog(handle: Long, limit: Int, offset: Int, clientIp: String?, domain: String?): String
 
-        @Suppress("UNUSED_PARAMETER")
-        private external fun getQueryLogStats(handle: Long): String
+    @Suppress("UNUSED_PARAMETER")
+    private external fun getQueryLogStats(handle: Long): String
 
-        @Suppress("UNUSED_PARAMETER")
-        private external fun exportQueryLogCsv(handle: Long, limit: Int, offset: Int): String
+    @Suppress("UNUSED_PARAMETER")
+    private external fun exportQueryLogCsv(handle: Long, limit: Int, offset: Int): String
 
-        @Suppress("UNUSED_PARAMETER")
-        private external fun addCustomRule(handle: Long, pattern: String, action: String, comment: String): Boolean
+    @Suppress("UNUSED_PARAMETER")
+    private external fun addCustomRule(handle: Long, pattern: String, action: String, comment: String): Boolean
 
-        @Suppress("UNUSED_PARAMETER")
-        private external fun removeCustomRule(handle: Long, index: Int): Boolean
+    @Suppress("UNUSED_PARAMETER")
+    private external fun removeCustomRule(handle: Long, index: Int): Boolean
 
-        @Suppress("UNUSED_PARAMETER")
-        private external fun getCustomRules(handle: Long): String
+    @Suppress("UNUSED_PARAMETER")
+    private external fun getCustomRules(handle: Long): String
 
-        @Suppress("UNUSED_PARAMETER")
-        private external fun updateFilterList(handle: Long, listName: String): Boolean
+    @Suppress("UNUSED_PARAMETER")
+    private external fun updateFilterList(handle: Long, listName: String): Boolean
 
-        @Suppress("UNUSED_PARAMETER")
-        private external fun getFilterLists(handle: Long): String
+    @Suppress("UNUSED_PARAMETER")
+    private external fun getFilterLists(handle: Long): String
 
-        @Suppress("UNUSED_PARAMETER")
-        private external fun getDiagnosticsStatus(handle: Long): String
+    @Suppress("UNUSED_PARAMETER")
+    private external fun getDiagnosticsStatus(handle: Long): String
 
-        @Suppress("UNUSED_PARAMETER")
-        private external fun runDiagnostics(handle: Long): String
+    @Suppress("UNUSED_PARAMETER")
+    private external fun runDiagnostics(handle: Long): String
 
-        @Suppress("UNUSED_PARAMETER")
-        private external fun getDiagnosticsHotspots(handle: Long): String
+    @Suppress("UNUSED_PARAMETER")
+    private external fun getDiagnosticsHotspots(handle: Long): String
 
-        @Suppress("UNUSED_PARAMETER")
-        private external fun startMcpServer(handle: Long, socketPath: String): Boolean
+    @Suppress("UNUSED_PARAMETER")
+    private external fun startMcpServer(handle: Long, socketPath: String): Boolean
 
-        @Suppress("UNUSED_PARAMETER")
-        private external fun stopMcpServer(handle: Long): Boolean
+    @Suppress("UNUSED_PARAMETER")
+    private external fun stopMcpServer(handle: Long): Boolean
 
-        @Suppress("UNUSED_PARAMETER")
-        private external fun isMcpServerRunning(handle: Long): Boolean
-    }
+    @Suppress("UNUSED_PARAMETER")
+    private external fun isMcpServerRunning(handle: Long): Boolean
 
     /**
      * Initialize the DNS engine with a configuration file.
@@ -186,7 +192,7 @@ class SanadCore {
         return try { clearCache(nativeHandle) } catch (e: Throwable) { false }
     }
 
-    suspend fun queryLog(limit: Int, offset: Int, clientIp: String, domain: String): String? {
+    suspend fun queryLog(limit: Int, offset: Int, clientIp: String?, domain: String?): String? {
         return withContext(Dispatchers.IO) {
             if (!libraryLoaded || nativeHandle == 0L) return@withContext null
             try { queryLog(nativeHandle, limit, offset, clientIp, domain) } catch (e: Throwable) { null }

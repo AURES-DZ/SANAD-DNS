@@ -25,6 +25,9 @@ pub struct DoqServerConfig {
     pub request_timeout: Duration,
     pub idle_timeout: Duration,
     pub keepalive_interval: Duration,
+    /// Max concurrently pending requests per client subnet (IPv4 /24,
+    /// IPv6 /64); excess requests get a small REFUSED. 0 = unlimited.
+    pub max_pending_per_subnet: usize,
 }
 
 /// DoQ DNS Server
@@ -80,6 +83,8 @@ impl DnsServer for DoqServer {
         let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel();
         self.shutdown_tx = Some(shutdown_tx);
 
+        let limiter = crate::guard::PendingLimiter::new(config.max_pending_per_subnet);
+
         let handle = tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -93,10 +98,11 @@ impl DnsServer for DoqServer {
                                 Ok(connection) => {
                                     let handler = handler.clone();
                                     let config = config.clone();
+                                    let limiter = limiter.clone();
                                     let client_addr = connection.remote_address();
 
                                     tokio::spawn(async move {
-                                        if let Err(e) = handle_doq_connection(connection, client_addr, handler, config).await {
+                                        if let Err(e) = handle_doq_connection(connection, client_addr, handler, config, limiter).await {
                                             debug!("DoQ connection error from {}: {}", client_addr, e);
                                         }
                                     });
@@ -150,6 +156,7 @@ async fn handle_doq_connection(
     client_addr: SocketAddr,
     handler: Arc<dyn crate::RequestHandler>,
     config: DoqServerConfig,
+    limiter: Arc<crate::guard::PendingLimiter>,
 ) -> Result<()> {
     loop {
         // Accept bidirectional stream
@@ -213,8 +220,9 @@ async fn handle_doq_connection(
             ecs: None,
         };
 
-        // Handle request
-        let response = handler.handle(request).await;
+        // Handle request (ANY and over-limit pending requests are refused
+        // inside handle_guarded, before the handler runs)
+        let response = crate::guard::handle_guarded(&handler, &limiter, request).await;
 
         // Send response
         send_doq_response(&mut send, &response.message).await?;
@@ -348,6 +356,7 @@ cK0elFaHPdUyXDK1LUcQWWk=
             request_timeout: Duration::from_secs(10),
             idle_timeout: Duration::from_secs(30),
             keepalive_interval: Duration::from_secs(10),
+            max_pending_per_subnet: 256,
         };
 
         assert_eq!(config.bind_addr.port(), 853);

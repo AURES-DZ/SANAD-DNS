@@ -63,6 +63,68 @@ impl ConfigValidator {
             }
         }
 
+        // Validate DoH configuration
+        if dns.enable_doh {
+            if dns.doh.port == 0 {
+                return Err(ConfigError::InvalidValue("dns.doh.port cannot be 0".into()).into());
+            }
+            // DoH requires TLS for inbound connections
+            if dns.doh.tls_config.is_none() {
+                return Err(ConfigError::MissingField(
+                    "dns.doh.tls_config is required when DoH is enabled (DoH requires TLS)".into(),
+                )
+                .into());
+            }
+            // Validate TLS config if present
+            if let Some(tls) = &dns.doh.tls_config {
+                self.validate_tls(tls)?;
+            }
+        }
+
+        // Validate DoT configuration
+        if dns.enable_dot {
+            if dns.dot.port == 0 {
+                return Err(ConfigError::InvalidValue("dns.dot.port cannot be 0".into()).into());
+            }
+            // DoT requires TLS
+            if dns.dot.tls_config.is_none() {
+                return Err(ConfigError::MissingField(
+                    "dns.dot.tls_config is required when DoT is enabled (DoT requires TLS)".into(),
+                )
+                .into());
+            }
+            if let Some(tls) = &dns.dot.tls_config {
+                self.validate_tls(tls)?;
+            }
+        }
+
+        // Validate DoQ configuration
+        if dns.enable_doq {
+            if dns.doq.port == 0 {
+                return Err(ConfigError::InvalidValue("dns.doq.port cannot be 0".into()).into());
+            }
+            // DoQ requires TLS
+            if dns.doq.tls_config.is_none() {
+                return Err(ConfigError::MissingField(
+                    "dns.doq.tls_config is required when DoQ is enabled (DoQ requires TLS)".into(),
+                )
+                .into());
+            }
+            if let Some(tls) = &dns.doq.tls_config {
+                self.validate_tls(tls)?;
+            }
+        }
+
+        // Validate TTL policy if present
+        if let Some(ttl_policy) = &dns.ttl_policy {
+            self.validate_ttl_policy(ttl_policy)?;
+        }
+
+        // Validate negative cache config if present
+        if let Some(negative_cache) = &dns.negative_cache {
+            self.validate_negative_cache(negative_cache)?;
+        }
+
         Ok(())
     }
 
@@ -338,6 +400,19 @@ impl ConfigValidator {
     }
 
     fn validate_http(&self, http: &HttpConfig) -> Result<()> {
+        // Reject a set-but-too-short API token. An absent/empty token is
+        // the backward-compatible default (no token configured) and always
+        // validates; only a non-empty token below the minimum is refused.
+        if let Some(token) = http.configured_api_token() {
+            if token.len() < MIN_API_TOKEN_LEN {
+                return Err(ConfigError::InvalidValue(format!(
+                    "http.apiToken must be at least {} characters when set",
+                    MIN_API_TOKEN_LEN
+                ))
+                .into());
+            }
+        }
+
         if !http.enabled {
             return Ok(());
         }
@@ -358,6 +433,57 @@ impl ConfigValidator {
 
         Ok(())
     }
+
+    fn validate_ttl_policy(&self, ttl: &TtlPolicyConfig) -> Result<()> {
+        if ttl.min_ttl == 0 {
+            return Err(
+                ConfigError::InvalidValue("dns.ttl_policy.min_ttl cannot be 0".into()).into(),
+            );
+        }
+        if ttl.max_ttl < ttl.min_ttl {
+            return Err(ConfigError::InvalidValue(
+                "dns.ttl_policy.max_ttl must be >= min_ttl".into(),
+            )
+            .into());
+        }
+        if ttl.negative_ttl == 0 {
+            return Err(ConfigError::InvalidValue(
+                "dns.ttl_policy.negative_ttl cannot be 0".into(),
+            )
+            .into());
+        }
+        if ttl.stale_refresh_timeout_ms == 0 {
+            return Err(ConfigError::InvalidValue(
+                "dns.ttl_policy.stale_refresh_timeout_ms cannot be 0".into(),
+            )
+            .into());
+        }
+        if ttl.stale_response_ttl_secs == 0 {
+            return Err(ConfigError::InvalidValue(
+                "dns.ttl_policy.stale_response_ttl_secs cannot be 0".into(),
+            )
+            .into());
+        }
+        // stale_failure_throttle_secs may be 0 (throttle disabled). The
+        // stale window itself is hard-capped at 604800s inside dns-cache,
+        // so over-cap stale_ttl values are clamped there, not rejected.
+        if let Some(stale_ttl) = ttl.stale_ttl {
+            if stale_ttl < ttl.min_ttl {
+                return Err(ConfigError::InvalidValue(
+                    "dns.ttl_policy.stale_ttl must be >= min_ttl".into(),
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_negative_cache(&self, _nc: &NegativeCacheConfig) -> Result<()> {
+        // Every u32 is valid here: 0 means "use the global negative TTL"
+        // (see NegativeCacheConfig::max_negative_ttl), and any positive
+        // value is a usable ceiling. Nothing to reject.
+        Ok(())
+    }
 }
 
 impl Default for ConfigValidator {
@@ -369,5 +495,67 @@ impl Default for ConfigValidator {
 impl Clone for ConfigValidator {
     fn clone(&self) -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_validate_http_rejects_short_api_token() {
+        let http = HttpConfig {
+            api_token: Some("short".to_string()),
+            ..Default::default()
+        };
+        assert!(ConfigValidator::new().validate_http(&http).is_err());
+    }
+
+    #[test]
+    fn test_validate_http_rejects_api_token_one_below_minimum() {
+        let http = HttpConfig {
+            api_token: Some("a".repeat(MIN_API_TOKEN_LEN - 1)),
+            ..Default::default()
+        };
+        assert!(ConfigValidator::new().validate_http(&http).is_err());
+    }
+
+    #[test]
+    fn test_validate_http_accepts_unset_and_empty_api_token() {
+        // Backward-compatible defaults: no field, or an explicitly empty
+        // token, must keep validating exactly as before api_token existed.
+        let unset = HttpConfig {
+            api_token: None,
+            ..Default::default()
+        };
+        assert!(ConfigValidator::new().validate_http(&unset).is_ok());
+
+        let empty = HttpConfig {
+            api_token: Some(String::new()),
+            ..Default::default()
+        };
+        assert!(ConfigValidator::new().validate_http(&empty).is_ok());
+        assert!(!empty.auth_required());
+    }
+
+    #[test]
+    fn test_validate_http_accepts_api_token_at_minimum_length() {
+        let http = HttpConfig {
+            api_token: Some("a".repeat(MIN_API_TOKEN_LEN)),
+            ..Default::default()
+        };
+        assert!(http.auth_required());
+        assert!(ConfigValidator::new().validate_http(&http).is_ok());
+    }
+
+    #[test]
+    fn test_http_default_stays_loopback_without_token() {
+        // Restricted-by-default invariant: no token configured, loopback
+        // bind, and CORS denied unless explicitly enabled.
+        let http = HttpConfig::default();
+        assert_eq!(http.listen_address, "127.0.0.1");
+        assert!(!http.auth_required());
+        assert!(!http.cors_enabled);
+        assert!(http.cors_origins.is_empty());
     }
 }
