@@ -1,0 +1,22 @@
+# --- الافتراضي: كل شيء بملكية مالك المنظمة ---
+* @mecheri-abdellatif-dz
+
+# --- الوثائق (مقترح) ---
+/docs/ @mecheri-abdellatif-dz
+*.md @mecheri-abdellatif-dz
+README.md @mecheri-abdellatif-dz
+
+# --- الإصدار (مقترح) ---
+CHANGELOG.md @mecheri-abdellatif-dz
+RELEASE*.md @mecheri-abdellatif-dz
+.github/workflows/release* @mecheri-abdellatif-dz
+
+# --- الأمان والحوكمة (مقترح) ---
+SECURITY.md @mecheri-abdellatif-dz
+.github/ @mecheri-abdellatif-dz
+.github/workflows/ @mecheri-abdellatif-dz
+CODEOWNERS @mecheri-abdellatif-dz
+
+# --- التكوين الحساس: مراجعة مالك حتى لو بدت التغييرات صغيرة ---
+.env.example @mecheri-abdellatif-dz
+**/config/** @mecheri-abdellatif-dz
