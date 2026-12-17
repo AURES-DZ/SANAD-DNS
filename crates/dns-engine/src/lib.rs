@@ -81,7 +81,10 @@ impl SanadDnsEngine {
 
     /// Reload configuration
     pub async fn reload_config(&mut self, config: config_engine::SanadConfig) -> Result<()> {
-        Arc::get_mut(&mut self.engine).unwrap().reload_config(config).await
+        Arc::get_mut(&mut self.engine)
+            .unwrap()
+            .reload_config(config)
+            .await
     }
 
     /// Get the DNS cache
