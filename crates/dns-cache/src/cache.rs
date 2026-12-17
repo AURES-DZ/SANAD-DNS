@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 use dashmap::DashMap;
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 use hickory_proto::serialize::binary::{BinDecoder, BinEncodable, BinEncoder, Restrict};
-use quick_cache::{sync::Cache as QuickCache, Weighter};
+use quick_cache::sync::Cache as QuickCache;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
