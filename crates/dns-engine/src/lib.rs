@@ -95,7 +95,6 @@ impl SanadDnsEngine {
 
     /// Reload configuration
     pub async fn reload_config(&self, config: config_engine::SanadConfig) -> Result<()> {
-        let old_engine = self.engine.load();
         let new_engine = Arc::new(DnsEngine::new(config).await?);
         self.engine.store(new_engine);
         // The old engine will be dropped when all references are released

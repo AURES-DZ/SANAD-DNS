@@ -12,7 +12,6 @@ anyhow = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 hickory-proto = { workspace = true, features = ["dnssec-ring"] }
-hickory-resolver = { workspace = true }
 dns-protocol = { path = "../dns-protocol" }
 dns-cache = { path = "../dns-cache" }
 config-engine = { path = "../config-engine" }
