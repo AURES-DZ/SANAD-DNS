@@ -5,7 +5,7 @@
 
 use once_cell::sync::Lazy;
 use prometheus::{
-    CounterVec, Gauge, GaugeVec, Histogram, HistogramVec, IntCounterVec, IntGauge, IntGaugeVec,
+    CounterVec, GaugeVec, HistogramVec, IntCounterVec, IntGauge, IntGaugeVec,
     Opts, Registry,
 };
 

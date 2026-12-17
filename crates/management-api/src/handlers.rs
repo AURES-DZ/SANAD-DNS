@@ -22,7 +22,7 @@ pub async fn health(State(_state): State<ApiState>) -> ResponseJson<ApiResponse<
 }
 
 /// Prometheus metrics endpoint
-pub async fn metrics(State(state): State<ApiState>) -> impl IntoResponse {
+pub async fn metrics(State(_state): State<ApiState>) -> impl IntoResponse {
     let encoder = TextEncoder::new();
     let metric_families = prometheus::gather();
     let mut buffer = Vec::new();
