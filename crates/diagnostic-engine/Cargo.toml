@@ -29,12 +29,6 @@ num_cpus = { workspace = true }
 # Internal crates (no dns-engine to avoid circular dependency)
 config-engine = { path = "../config-engine" }
 dns-cache = { path = "../dns-cache" }
-dns-resolver = { path = "../dns-resolver" }
-dns-protocol = { path = "../dns-protocol" }
-filter-index = { path = "../filter-index" }
-filter-parser = { path = "../filter-parser" }
-policy-engine = { path = "../policy-engine" }
-query-logger = { path = "../query-logger" }
 
 [dev-dependencies]
 tempfile = "3"

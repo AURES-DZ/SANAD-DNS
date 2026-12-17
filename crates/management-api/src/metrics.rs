@@ -5,217 +5,285 @@
 
 use once_cell::sync::Lazy;
 use prometheus::{
-    register_counter, register_gauge, register_histogram, register_int_counter, register_int_gauge,
-    Counter, Gauge, Histogram, IntCounter, IntGauge,
+    Counter, CounterVec, Gauge, GaugeVec, Histogram, HistogramVec, IntCounter, IntCounterVec,
+    IntGauge, IntGaugeVec, Opts, Registry,
 };
 
+/// Global registry for metrics
+static REGISTRY: Lazy<Registry> = Lazy::new(Registry::new);
+
+/// Initialize the metrics registry
+pub fn registry() -> &'static Registry {
+    &REGISTRY
+}
+
 /// DNS Query Metrics
-pub static DNS_QUERIES_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
-    register_int_counter!(
-        "sanad_dns_queries_total",
-        "Total number of DNS queries received",
-        "rcode",
-        "transport"
+pub static DNS_QUERIES_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    let counter = IntCounterVec::new(
+        Opts::new("sanad_dns_queries_total", "Total number of DNS queries received"),
+        &["rcode", "transport"],
     )
-    .unwrap()
+    .unwrap();
+    REGISTRY.register(Box::new(counter.clone())).unwrap();
+    counter
 });
 
-pub static DNS_QUERIES_DURATION: Lazy<Histogram> = Lazy::new(|| {
-    register_histogram!(
-        "sanad_dns_query_duration_seconds",
-        "DNS query processing duration in seconds",
-        "transport",
-        &[0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0]
+pub static DNS_QUERIES_DURATION: Lazy<HistogramVec> = Lazy::new(|| {
+    let histogram = HistogramVec::new(
+        prometheus::HistogramOpts::new(
+            "sanad_dns_query_duration_seconds",
+            "DNS query processing duration in seconds",
+        )
+        .buckets(vec![0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0]),
+        &["transport"],
     )
-    .unwrap()
+    .unwrap();
+    REGISTRY.register(Box::new(histogram.clone())).unwrap();
+    histogram
 });
 
 /// Cache Metrics
-pub static CACHE_HITS_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
-    register_int_counter!(
-        "sanad_dns_cache_hits_total",
-        "Total number of cache hits",
-        "cache_type"
+pub static CACHE_HITS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    let counter = IntCounterVec::new(
+        Opts::new("sanad_dns_cache_hits_total", "Total number of cache hits"),
+        &["cache_type"],
     )
-    .unwrap()
+    .unwrap();
+    REGISTRY.register(Box::new(counter.clone())).unwrap();
+    counter
 });
 
-pub static CACHE_MISSES_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
-    register_int_counter!(
-        "sanad_dns_cache_misses_total",
-        "Total number of cache misses",
-        "cache_type"
+pub static CACHE_MISSES_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    let counter = IntCounterVec::new(
+        Opts::new("sanad_dns_cache_misses_total", "Total number of cache misses"),
+        &["cache_type"],
     )
-    .unwrap()
+    .unwrap();
+    REGISTRY.register(Box::new(counter.clone())).unwrap();
+    counter
 });
 
-pub static CACHE_ENTRIES: Lazy<IntGauge> = Lazy::new(|| {
-    register_int_gauge!(
-        "sanad_dns_cache_entries",
-        "Current number of entries in cache",
-        "cache_type"
+pub static CACHE_ENTRIES: Lazy<IntGaugeVec> = Lazy::new(|| {
+    let gauge = IntGaugeVec::new(
+        Opts::new("sanad_dns_cache_entries", "Current number of entries in cache"),
+        &["cache_type"],
     )
-    .unwrap()
+    .unwrap();
+    REGISTRY.register(Box::new(gauge.clone())).unwrap();
+    gauge
 });
 
-pub static CACHE_EVICTIONS_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
-    register_int_counter!(
-        "sanad_dns_cache_evictions_total",
-        "Total number of cache evictions",
-        "cache_type",
-        "reason"
+pub static CACHE_EVICTIONS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    let counter = IntCounterVec::new(
+        Opts::new(
+            "sanad_dns_cache_evictions_total",
+            "Total number of cache evictions",
+        ),
+        &["cache_type", "reason"],
     )
-    .unwrap()
+    .unwrap();
+    REGISTRY.register(Box::new(counter.clone())).unwrap();
+    counter
 });
 
-pub static CACHE_STALE_SERVED_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
-    register_int_counter!(
-        "sanad_dns_cache_stale_served_total",
-        "Total number of stale responses served (RFC 8767)",
-        "cache_type"
+pub static CACHE_STALE_SERVED_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    let counter = IntCounterVec::new(
+        Opts::new(
+            "sanad_dns_cache_stale_served_total",
+            "Total number of stale responses served (RFC 8767)",
+        ),
+        &["cache_type"],
     )
-    .unwrap()
+    .unwrap();
+    REGISTRY.register(Box::new(counter.clone())).unwrap();
+    counter
 });
 
 /// Filter Metrics
-pub static FILTER_MATCHES_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
-    register_int_counter!(
-        "sanad_dns_filter_matches_total",
-        "Total number of filter rule matches",
-        "action",
-        "rule_type"
+pub static FILTER_MATCHES_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    let counter = IntCounterVec::new(
+        Opts::new(
+            "sanad_dns_filter_matches_total",
+            "Total number of filter rule matches",
+        ),
+        &["action", "rule_type"],
     )
-    .unwrap()
+    .unwrap();
+    REGISTRY.register(Box::new(counter.clone())).unwrap();
+    counter
 });
 
-pub static FILTER_RULES_LOADED: Lazy<IntGauge> = Lazy::new(|| {
-    register_int_gauge!(
-        "sanad_dns_filter_rules_loaded",
-        "Number of filter rules currently loaded",
-        "rule_type"
+pub static FILTER_RULES_LOADED: Lazy<IntGaugeVec> = Lazy::new(|| {
+    let gauge = IntGaugeVec::new(
+        Opts::new(
+            "sanad_dns_filter_rules_loaded",
+            "Number of filter rules currently loaded",
+        ),
+        &["rule_type"],
     )
-    .unwrap()
+    .unwrap();
+    REGISTRY.register(Box::new(gauge.clone())).unwrap();
+    gauge
 });
 
 pub static FILTER_LISTS_LOADED: Lazy<IntGauge> = Lazy::new(|| {
-    register_int_gauge!(
+    let gauge = IntGauge::new(
         "sanad_dns_filter_lists_loaded",
         "Number of filter lists currently loaded",
     )
-    .unwrap()
+    .unwrap();
+    REGISTRY.register(Box::new(gauge.clone())).unwrap();
+    gauge
 });
 
 /// Upstream Metrics
-pub static UPSTREAM_QUERIES_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
-    register_int_counter!(
-        "sanad_dns_upstream_queries_total",
-        "Total queries sent to upstream servers",
-        "upstream",
-        "protocol",
-        "result"
+pub static UPSTREAM_QUERIES_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    let counter = IntCounterVec::new(
+        Opts::new(
+            "sanad_dns_upstream_queries_total",
+            "Total queries sent to upstream servers",
+        ),
+        &["upstream", "protocol", "result"],
     )
-    .unwrap()
+    .unwrap();
+    REGISTRY.register(Box::new(counter.clone())).unwrap();
+    counter
 });
 
-pub static UPSTREAM_LATENCY: Lazy<Histogram> = Lazy::new(|| {
-    register_histogram!(
-        "sanad_dns_upstream_latency_seconds",
-        "Upstream query latency in seconds",
-        "upstream",
-        "protocol",
-        &[0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0]
+pub static UPSTREAM_LATENCY: Lazy<HistogramVec> = Lazy::new(|| {
+    let histogram = HistogramVec::new(
+        prometheus::HistogramOpts::new(
+            "sanad_dns_upstream_latency_seconds",
+            "Upstream query latency in seconds",
+        )
+        .buckets(vec![0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0]),
+        &["upstream", "protocol"],
     )
-    .unwrap()
+    .unwrap();
+    REGISTRY.register(Box::new(histogram.clone())).unwrap();
+    histogram
 });
 
-pub static UPSTREAM_HEALTH: Lazy<Gauge> = Lazy::new(|| {
-    register_gauge!(
-        "sanad_dns_upstream_healthy",
-        "Upstream health status (1 = healthy, 0 = unhealthy)",
-        "upstream",
-        "protocol"
+pub static UPSTREAM_HEALTH: Lazy<GaugeVec> = Lazy::new(|| {
+    let gauge = GaugeVec::new(
+        Opts::new(
+            "sanad_dns_upstream_healthy",
+            "Upstream health status (1 = healthy, 0 = unhealthy)",
+        ),
+        &["upstream", "protocol"],
     )
-    .unwrap()
+    .unwrap();
+    REGISTRY.register(Box::new(gauge.clone())).unwrap();
+    gauge
 });
 
 /// Client Policy Metrics
 pub static ACTIVE_CLIENTS: Lazy<IntGauge> = Lazy::new(|| {
-    register_int_gauge!(
+    let gauge = IntGauge::new(
         "sanad_dns_active_clients",
         "Number of active client policies",
     )
-    .unwrap()
+    .unwrap();
+    REGISTRY.register(Box::new(gauge.clone())).unwrap();
+    gauge
 });
 
-pub static CLIENT_QUERIES_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
-    register_int_counter!(
-        "sanad_dns_client_queries_total",
-        "Total queries per client",
-        "client",
-        "policy"
+pub static CLIENT_QUERIES_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    let counter = IntCounterVec::new(
+        Opts::new(
+            "sanad_dns_client_queries_total",
+            "Total queries per client",
+        ),
+        &["client", "policy"],
     )
-    .unwrap()
+    .unwrap();
+    REGISTRY.register(Box::new(counter.clone())).unwrap();
+    counter
 });
 
 /// VPN Metrics (Android)
-pub static VPN_BYTES_SENT: Lazy<Counter> = Lazy::new(|| {
-    register_counter!(
-        "sanad_vpn_bytes_sent_total",
-        "Total bytes sent through VPN tunnel",
-        "direction"
+pub static VPN_BYTES_SENT: Lazy<CounterVec> = Lazy::new(|| {
+    let counter = CounterVec::new(
+        Opts::new(
+            "sanad_vpn_bytes_sent_total",
+            "Total bytes sent through VPN tunnel",
+        ),
+        &["direction"],
     )
-    .unwrap()
+    .unwrap();
+    REGISTRY.register(Box::new(counter.clone())).unwrap();
+    counter
 });
 
-pub static VPN_PACKETS_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
-    register_int_counter!(
-        "sanad_vpn_packets_total",
-        "Total packets processed by VPN",
-        "direction",
-        "protocol"
+pub static VPN_PACKETS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    let counter = IntCounterVec::new(
+        Opts::new(
+            "sanad_vpn_packets_total",
+            "Total packets processed by VPN",
+        ),
+        &["direction", "protocol"],
     )
-    .unwrap()
+    .unwrap();
+    REGISTRY.register(Box::new(counter.clone())).unwrap();
+    counter
 });
 
 pub static VPN_ACTIVE_SESSIONS: Lazy<IntGauge> = Lazy::new(|| {
-    register_int_gauge!("sanad_vpn_active_sessions", "Number of active VPN sessions").unwrap()
+    let gauge = IntGauge::new("sanad_vpn_active_sessions", "Number of active VPN sessions")
+        .unwrap();
+    REGISTRY.register(Box::new(gauge.clone())).unwrap();
+    gauge
 });
 
 /// System Metrics
-pub static CONFIG_RELOADS_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
-    register_int_counter!(
-        "sanad_config_reloads_total",
-        "Total number of configuration reloads",
-        "result"
+pub static CONFIG_RELOADS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    let counter = IntCounterVec::new(
+        Opts::new(
+            "sanad_config_reloads_total",
+            "Total number of configuration reloads",
+        ),
+        &["result"],
     )
-    .unwrap()
+    .unwrap();
+    REGISTRY.register(Box::new(counter.clone())).unwrap();
+    counter
 });
 
-pub static DNSSEC_VALIDATIONS_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
-    register_int_counter!(
-        "sanad_dnssec_validations_total",
-        "Total DNSSEC validations performed",
-        "result"
+pub static DNSSEC_VALIDATIONS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    let counter = IntCounterVec::new(
+        Opts::new(
+            "sanad_dnssec_validations_total",
+            "Total DNSSEC validations performed",
+        ),
+        &["result"],
     )
-    .unwrap()
+    .unwrap();
+    REGISTRY.register(Box::new(counter.clone())).unwrap();
+    counter
 });
 
 /// Query Logger Metrics
 pub static QUERY_LOG_ENTRIES: Lazy<IntGauge> = Lazy::new(|| {
-    register_int_gauge!(
+    let gauge = IntGauge::new(
         "sanad_query_log_entries",
         "Current number of query log entries",
     )
-    .unwrap()
+    .unwrap();
+    REGISTRY.register(Box::new(gauge.clone())).unwrap();
+    gauge
 });
 
-pub static QUERY_LOG_WRITES_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
-    register_int_counter!(
-        "sanad_query_log_writes_total",
-        "Total query log write operations",
-        "result"
+pub static QUERY_LOG_WRITES_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    let counter = IntCounterVec::new(
+        Opts::new(
+            "sanad_query_log_writes_total",
+            "Total query log write operations",
+        ),
+        &["result"],
     )
-    .unwrap()
+    .unwrap();
+    REGISTRY.register(Box::new(counter.clone())).unwrap();
+    counter
 });
 
 /// Initialize all metrics (call once at startup)
@@ -296,7 +364,7 @@ pub fn set_filter_rules_loaded(rule_type: &str, count: i64) {
 }
 
 pub fn set_filter_lists_loaded(count: i64) {
-    FILTER_LISTS_LOADED.with_label_values(&[]).set(count);
+    FILTER_LISTS_LOADED.set(count);
 }
 
 /// Record upstream query

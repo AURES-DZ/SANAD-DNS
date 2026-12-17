@@ -15,10 +15,7 @@ hickory-proto = { workspace = true, features = ["dnssec-ring"] }
 hickory-resolver = { workspace = true }
 dns-protocol = { path = "../dns-protocol" }
 dns-cache = { path = "../dns-cache" }
-filter-index = { path = "../filter-index" }
 config-engine = { path = "../config-engine" }
-arc-swap = { workspace = true }
-parking_lot = { workspace = true }
 rustls = { workspace = true }
 rand = { workspace = true }
 futures = { workspace = true }
