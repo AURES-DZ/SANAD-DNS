@@ -452,7 +452,7 @@ impl DnsEngine {
 
         // Update cache TTL policy
         {
-            let mut cache = Arc::get_mut(&mut self.cache).unwrap();
+            let cache = Arc::get_mut(&mut self.cache).unwrap();
             cache.set_ttl_policy(ttl_policy);
             // Note: negative_cache_config cannot be changed at runtime without recreating the cache
             // This would require a more complex implementation
