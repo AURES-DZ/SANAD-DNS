@@ -17,3 +17,4 @@ quick_cache = { workspace = true }
 dashmap = "6.1"
 hickory-proto = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
+arc-swap = "1.6"

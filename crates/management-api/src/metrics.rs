@@ -5,8 +5,8 @@
 
 use once_cell::sync::Lazy;
 use prometheus::{
-    Counter, CounterVec, Gauge, GaugeVec, Histogram, HistogramVec, IntCounter, IntCounterVec,
-    IntGauge, IntGaugeVec, Opts, Registry,
+    CounterVec, Gauge, GaugeVec, Histogram, HistogramVec, IntCounterVec, IntGauge, IntGaugeVec,
+    Opts, Registry,
 };
 
 /// Global registry for metrics
@@ -320,8 +320,7 @@ pub fn init_metrics() {
     Lazy::force(&QUERY_LOG_WRITES_TOTAL);
 }
 
-/// Helper functions for recording metrics
-
+/// Helper functions for recording metrics.
 /// Record a DNS query
 pub fn record_dns_query(rcode: &str, transport: &str, duration_secs: f64) {
     DNS_QUERIES_TOTAL

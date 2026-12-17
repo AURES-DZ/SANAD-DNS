@@ -17,6 +17,7 @@ pub use access_control::{build_access_control, AccessControl, AccessDecision};
 pub use dns_protocol::DnsProtocol;
 
 use anyhow::Result;
+use arc_swap::ArcSwap;
 use hickory_proto::op::Message;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -35,7 +36,7 @@ use diagnostic_engine::{collector::DnsEngineMetrics, DiagnosticConfig, Diagnosti
 
 /// Main DNS Engine that coordinates all components
 pub struct SanadDnsEngine {
-    engine: Arc<DnsEngine>,
+    engine: ArcSwap<DnsEngine>,
     #[cfg(feature = "diagnostics")]
     diagnostic: Option<Arc<DiagnosticEngine>>,
 }
@@ -45,7 +46,7 @@ impl SanadDnsEngine {
     pub async fn new(config: config_engine::SanadConfig) -> Result<Self> {
         let engine = Arc::new(DnsEngine::new(config).await?);
         Ok(Self {
-            engine,
+            engine: ArcSwap::from(engine),
             #[cfg(feature = "diagnostics")]
             diagnostic: None,
         })
@@ -64,47 +65,48 @@ impl SanadDnsEngine {
         ));
         diagnostic.start().await?;
         Ok(Self {
-            engine,
+            engine: ArcSwap::from(engine),
             diagnostic: Some(diagnostic),
         })
     }
 
     /// Process a DNS query
     pub async fn process(&self, request: Message, context: QueryContext) -> Result<Message> {
-        self.engine.process(request, context).await
+        self.engine.load().process(request, context).await
     }
 
     /// Get engine statistics
     pub fn stats(&self) -> EngineStats {
-        self.engine.stats()
+        self.engine.load().stats()
     }
 
     /// Reload configuration
-    pub async fn reload_config(&mut self, config: config_engine::SanadConfig) -> Result<()> {
-        Arc::get_mut(&mut self.engine)
-            .unwrap()
-            .reload_config(config)
-            .await
+    pub async fn reload_config(&self, config: config_engine::SanadConfig) -> Result<()> {
+        let old_engine = self.engine.load();
+        let new_engine = Arc::new(DnsEngine::new(config).await?);
+        self.engine.store(new_engine);
+        // The old engine will be dropped when all references are released
+        Ok(())
     }
 
     /// Get the DNS cache
     pub fn cache(&self) -> Arc<DnsCache> {
-        self.engine.cache()
+        self.engine.load().cache()
     }
 
     /// Get the filter engine
     pub fn filter_engine(&self) -> Arc<FilterEngine> {
-        self.engine.filter_engine()
+        self.engine.load().filter_engine()
     }
 
     /// Get the policy engine
     pub fn policy_engine(&self) -> Arc<PolicyEngine> {
-        self.engine.policy_engine()
+        self.engine.load().policy_engine()
     }
 
     /// Get the query logger
     pub fn query_logger(&self) -> Arc<QueryLogger> {
-        self.engine.query_logger()
+        self.engine.load().query_logger()
     }
 
     /// Get the diagnostic engine (if enabled)
