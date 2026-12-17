@@ -669,6 +669,7 @@ mod tests {
     use super::*;
     use hickory_proto::rr::rdata::A;
     use hickory_proto::rr::RecordType;
+    use quick_cache::Weighter;
     use std::net::Ipv4Addr;
 
     #[test]
