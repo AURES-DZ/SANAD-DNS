@@ -14,7 +14,7 @@ pub static DNS_QUERIES_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
     register_int_counter!(
         "sanad_dns_queries_total",
         "Total number of DNS queries received",
-        &["rcode", "transport"]
+        "rcode", "transport"
     )
     .unwrap()
 });
@@ -23,8 +23,8 @@ pub static DNS_QUERIES_DURATION: Lazy<Histogram> = Lazy::new(|| {
     register_histogram!(
         "sanad_dns_query_duration_seconds",
         "DNS query processing duration in seconds",
-        &["transport"],
-        vec![0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0]
+        "transport",
+        &[0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0]
     )
     .unwrap()
 });
@@ -34,7 +34,7 @@ pub static CACHE_HITS_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
     register_int_counter!(
         "sanad_dns_cache_hits_total",
         "Total number of cache hits",
-        &["cache_type"]
+        "cache_type"
     )
     .unwrap()
 });
@@ -43,7 +43,7 @@ pub static CACHE_MISSES_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
     register_int_counter!(
         "sanad_dns_cache_misses_total",
         "Total number of cache misses",
-        &["cache_type"]
+        "cache_type"
     )
     .unwrap()
 });
@@ -52,7 +52,7 @@ pub static CACHE_ENTRIES: Lazy<IntGauge> = Lazy::new(|| {
     register_int_gauge!(
         "sanad_dns_cache_entries",
         "Current number of entries in cache",
-        &["cache_type"]
+        "cache_type"
     )
     .unwrap()
 });
@@ -61,7 +61,7 @@ pub static CACHE_EVICTIONS_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
     register_int_counter!(
         "sanad_dns_cache_evictions_total",
         "Total number of cache evictions",
-        &["cache_type", "reason"]
+        "cache_type", "reason"
     )
     .unwrap()
 });
@@ -70,7 +70,7 @@ pub static CACHE_STALE_SERVED_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
     register_int_counter!(
         "sanad_dns_cache_stale_served_total",
         "Total number of stale responses served (RFC 8767)",
-        &["cache_type"]
+        "cache_type"
     )
     .unwrap()
 });
@@ -80,7 +80,7 @@ pub static FILTER_MATCHES_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
     register_int_counter!(
         "sanad_dns_filter_matches_total",
         "Total number of filter rule matches",
-        &["action", "rule_type"]
+        "action", "rule_type"
     )
     .unwrap()
 });
@@ -89,7 +89,7 @@ pub static FILTER_RULES_LOADED: Lazy<IntGauge> = Lazy::new(|| {
     register_int_gauge!(
         "sanad_dns_filter_rules_loaded",
         "Number of filter rules currently loaded",
-        &["rule_type"]
+        "rule_type"
     )
     .unwrap()
 });
@@ -98,7 +98,6 @@ pub static FILTER_LISTS_LOADED: Lazy<IntGauge> = Lazy::new(|| {
     register_int_gauge!(
         "sanad_dns_filter_lists_loaded",
         "Number of filter lists currently loaded",
-        &[]
     )
     .unwrap()
 });
@@ -108,7 +107,7 @@ pub static UPSTREAM_QUERIES_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
     register_int_counter!(
         "sanad_dns_upstream_queries_total",
         "Total queries sent to upstream servers",
-        &["upstream", "protocol", "result"]
+        "upstream", "protocol", "result"
     )
     .unwrap()
 });
@@ -117,8 +116,8 @@ pub static UPSTREAM_LATENCY: Lazy<Histogram> = Lazy::new(|| {
     register_histogram!(
         "sanad_dns_upstream_latency_seconds",
         "Upstream query latency in seconds",
-        &["upstream", "protocol"],
-        vec![0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0]
+        "upstream", "protocol",
+        &[0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0]
     )
     .unwrap()
 });
@@ -127,7 +126,7 @@ pub static UPSTREAM_HEALTH: Lazy<Gauge> = Lazy::new(|| {
     register_gauge!(
         "sanad_dns_upstream_healthy",
         "Upstream health status (1 = healthy, 0 = unhealthy)",
-        &["upstream", "protocol"]
+        "upstream", "protocol"
     )
     .unwrap()
 });
@@ -137,7 +136,6 @@ pub static ACTIVE_CLIENTS: Lazy<IntGauge> = Lazy::new(|| {
     register_int_gauge!(
         "sanad_dns_active_clients",
         "Number of active client policies",
-        &[]
     )
     .unwrap()
 });
@@ -146,7 +144,7 @@ pub static CLIENT_QUERIES_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
     register_int_counter!(
         "sanad_dns_client_queries_total",
         "Total queries per client",
-        &["client", "policy"]
+        "client", "policy"
     )
     .unwrap()
 });
@@ -156,7 +154,7 @@ pub static VPN_BYTES_SENT: Lazy<Counter> = Lazy::new(|| {
     register_counter!(
         "sanad_vpn_bytes_sent_total",
         "Total bytes sent through VPN tunnel",
-        &["direction"]
+        "direction"
     )
     .unwrap()
 });
@@ -165,7 +163,7 @@ pub static VPN_PACKETS_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
     register_int_counter!(
         "sanad_vpn_packets_total",
         "Total packets processed by VPN",
-        &["direction", "protocol"]
+        "direction", "protocol"
     )
     .unwrap()
 });
@@ -174,7 +172,6 @@ pub static VPN_ACTIVE_SESSIONS: Lazy<IntGauge> = Lazy::new(|| {
     register_int_gauge!(
         "sanad_vpn_active_sessions",
         "Number of active VPN sessions",
-        &[]
     )
     .unwrap()
 });
@@ -184,7 +181,7 @@ pub static CONFIG_RELOADS_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
     register_int_counter!(
         "sanad_config_reloads_total",
         "Total number of configuration reloads",
-        &["result"]
+        "result"
     )
     .unwrap()
 });
@@ -193,7 +190,7 @@ pub static DNSSEC_VALIDATIONS_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
     register_int_counter!(
         "sanad_dnssec_validations_total",
         "Total DNSSEC validations performed",
-        &["result"]
+        "result"
     )
     .unwrap()
 });
@@ -203,7 +200,6 @@ pub static QUERY_LOG_ENTRIES: Lazy<IntGauge> = Lazy::new(|| {
     register_int_gauge!(
         "sanad_query_log_entries",
         "Current number of query log entries",
-        &[]
     )
     .unwrap()
 });
@@ -212,7 +208,7 @@ pub static QUERY_LOG_WRITES_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
     register_int_counter!(
         "sanad_query_log_writes_total",
         "Total query log write operations",
-        &["result"]
+        "result"
     )
     .unwrap()
 });
