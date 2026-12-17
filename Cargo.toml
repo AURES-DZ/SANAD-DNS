@@ -80,7 +80,7 @@ http-body-util = "0.1"
 tokio-rustls = "0.24"
 tokio-util = { version = "0.7", features = ["full"] }
 quinn = { version = "0.11", default-features = false, features = ["log", "runtime-tokio", "rustls-aws-lc-rs"] }
-webpki-roots = "0.25"
+webpki-roots = "1.0"
 pki-types = "1"
 tower = { version = "0.4", features = ["full"] }
 tower-http = { version = "0.6", features = ["cors", "trace", "fs"] }
