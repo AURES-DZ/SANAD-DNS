@@ -908,7 +908,7 @@ mod tests {
             max_ttl: 100,
             negative_ttl: 60,
             serve_stale_enabled: true,
-            stale_ttl: Some(1000), // stale window extends beyond max_ttl
+            stale_ttl: Some(1000),
             stale_refresh_timeout_ms: 1800,
             cname_ttl: 3600,
             respect_authoritative: true,
