@@ -18,9 +18,6 @@ serde_json = { workspace = true }
 config-engine = { path = "../config-engine" }
 dns-engine = { path = "../dns-engine", features = ["diagnostics"] }
 dns-cache = { path = "../dns-cache" }
-dns-resolver = { path = "../dns-resolver" }
-dns-protocol = { path = "../dns-protocol" }
-hickory-proto = { workspace = true }
 filter-index = { path = "../filter-index" }
 policy-engine = { path = "../policy-engine" }
 query-logger = { path = "../query-logger" }

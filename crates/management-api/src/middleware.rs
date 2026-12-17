@@ -144,21 +144,11 @@ impl Default for SecurityHeadersConfig {
 }
 
 /// Combined Security Middleware Configuration
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct SecurityMiddlewareConfig {
     pub csrf: CsrfConfig,
     pub rate_limit: RateLimitConfig,
     pub security_headers: SecurityHeadersConfig,
-}
-
-impl Default for SecurityMiddlewareConfig {
-    fn default() -> Self {
-        Self {
-            csrf: CsrfConfig::default(),
-            rate_limit: RateLimitConfig::default(),
-            security_headers: SecurityHeadersConfig::default(),
-        }
-    }
 }
 
 /// Security Middleware State
@@ -166,6 +156,7 @@ pub struct SecurityMiddleware {
     csrf_config: CsrfConfig,
     rate_limiters: RateLimiters,
     security_headers_config: SecurityHeadersConfig,
+    #[allow(dead_code)]
     csrf_secret: SecretString,
 }
 
