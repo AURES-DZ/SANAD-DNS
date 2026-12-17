@@ -1,20 +1,58 @@
 # SANAD-DNS
 
-## Sovereign High-Performance DNS Platform
+Sovereign high-performance DNS platform written in Rust, with Android VPN client and management API — for users who want full local DNS control without mandatory telemetry.
 
-**SANAD-DNS** is a complete re-engineering of AdGuard Home, rewritten in Rust for maximum performance, security, and resource efficiency.
+[![CI](https://github.com/AURES-DZ/sanad-dns-core/actions/workflows/ci.yml/badge.svg)](https://github.com/AURES-DZ/sanad-dns-core/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/AURES-DZ/sanad-dns-core?include_prereleases&label=latest)](https://github.com/AURES-DZ/sanad-dns-core/releases/latest)
+[![License: GPL-3.0-or-later](https://img.shields.io/github/license/AURES-DZ/sanad-dns-core)](https://github.com/AURES-DZ/sanad-dns-core/blob/main/LICENSE)
 
-### Goals
+## Status
 
-- **Rust Native Core**: High-performance DNS engine written entirely in Rust
-- **Sovereign Privacy**: No mandatory telemetry, no external analytics, local-first
-- **Low Resources**: Optimized memory usage and CPU efficiency
-- **Full DNS Control**: Client profiles, routing policies, parental control
-- **Encrypted DNS**: DoH, DoT, DoQ, DNSCrypt support
-- **Local VPN**: Built-in VPN functionality
-- **AdGuard Compatibility**: Drop-in replacement for AdGuard Home configuration
+**Pre-release (debug builds only).** Current artifacts are debug APKs (`v1.0.2-debug`, `v1.0.1-debug`) from CI. No stable release exists yet. App launch crash status: **not verified** (Phone MCP offline; no claim that the app launches or works). See [releases](https://github.com/AURES-DZ/sanad-dns-core/releases) for artifacts and [docs/ROADMAP.md](docs/ROADMAP.md) for priorities and acceptance gates.
 
-### Architecture
+## Requirements
+
+- **Rust**: stable toolchain (see `rust-toolchain.toml`)
+- **Android**: SDK 34, NDK 26.1.10909125, JDK 17 (for Android app)
+- **Linux**: x86_64 or aarch64 (for native daemon)
+
+## Installation
+
+```bash
+# Clone and build native binaries (x86_64 Linux)
+git clone https://github.com/AURES-DZ/sanad-dns-core.git
+cd sanad-dns-core
+cargo build --release --workspace
+```
+
+Pre-built debug APKs: download from [latest release](https://github.com/AURES-DZ/sanad-dns-core/releases/latest) and install on Android (requires uninstall of any prior version).
+
+## Configuration
+
+Configuration is YAML-based. See [crates/config-engine](crates/config-engine) for schema and [docs/](docs/) for examples. Key files:
+- `config.yaml` — main configuration (upstreams, cache, filtering, API)
+- Filter lists — AdGuard-compatible rules (see `filter-parser`/`filter-index`)
+
+## Quick Start
+
+```bash
+# Run the DNS daemon (requires config.yaml)
+./target/release/sanadd --config config.yaml
+```
+
+The daemon serves DNS on UDP/TCP 53 and exposes a management API (Axum) on the configured port.
+
+## What It Does
+
+- **DNS engine**: UDP, TCP, DoH, DoT, DoQ via Hickory DNS
+- **Filtering**: AdGuard-compatible rule parser + FST / Binary Fuse indexes
+- **Cache**: TTL-aware concurrent cache with serve-stale (RFC 8767)
+- **Policy**: Per-client profiles, parental control, routing rules
+- **API**: REST management interface (Axum)
+- **Android**: VPN-based DNS client (Kotlin/Compose, JNI bridge to Rust core)
+- **CLI**: `sanadd` (daemon), `sanad-cli` (admin), `sanad-migrate` (AdGuard import)
+
+## Architecture
 
 ```
 SANAD-DNS/
@@ -33,53 +71,45 @@ SANAD-DNS/
 │   ├── management-api/   # Axum REST API
 │   ├── policy-engine/    # Per-client filtering, parental control
 │   └── query-logger/     # Bounded, privacy-aware logging
-├── tests/                # Compatibility, security, performance tests
-├── web/admin-ui/         # Web interface (preserved from AdGuard Home)
-└── docs/                 # Architecture, ADRs, threat model, API docs
+├── android/              # Android VPN app (Kotlin + Compose)
+├── docs/                 # Architecture, ADRs, threat model, API docs
+└── tests/                # Compatibility, security, performance tests
 ```
 
-### Key Libraries
+Key libraries: Hickory DNS, Tokio, Rustls (TLS 1.3, no OpenSSL), Axum, FST, Binary Fuse Filters, ArcSwap, Quick Cache.
 
-- **Hickory DNS**: DNS protocol implementation (UDP, TCP, DoH, DoT, DoQ, DNSSEC)
-- **Tokio**: Async runtime for concurrent processing
-- **Rustls**: TLS 1.3 implementation (no OpenSSL dependency)
-- **Axum**: REST API framework for management interface
-- **FST**: Finite State Transducer for exact domain matching
-- **Binary Fuse Filters**: Probabilistic prefiltering for large blocklists
-- **ArcSwap**: Atomic configuration snapshots for hot-reloading
-- **Quick Cache**: High-performance TTL-aware caching
+## Documentation
 
-### Roadmap
-See [docs/ROADMAP.md](docs/ROADMAP.md) (2026-12-15) — competitor-informed priorities, GitHub-first coordination rule, and P0–P9 acceptance gates.
+- [Architecture](docs/ARCHITECTURE.md)
+- [ADRs](docs/ADRs/)
+- [Threat Model](docs/THREAT_MODEL.md)
+- [API Reference](docs/API.md)
+- [Roadmap & Priorities](docs/ROADMAP.md)
 
-### Current Status
+## Testing
 
-- ✅ Project structure established (P0-P2)
-- ✅ Rust workspace with modular crates
-- ✅ Core architecture defined
-- 🔄 P3: Configuration & API Compatibility
-- 🔄 P4: Rust Filtering Engine
-- 🔄 P5: Rust DNS Core
-- ⏳ P6: Encrypted DNS & Security
-- ⏳ P7: Administrative Platform
-- ⏳ P8: Extended Features
-- ⏳ P9: Production Optimization
+```bash
+# Unit tests only (recommended for limited disk)
+cargo test --workspace --lib
 
-### Reference
+# All tests
+cargo test --workspace
+```
 
-- **AdGuard Home**: v1.0.1 (Commit: `7a5e385`)
-- **License**: GPL-3.0-or-later (compatible with AdGuard Home)
+CI runs: format check, clippy (strict), build (x86_64 + aarch64), tests, doc tests, security audit (cargo-audit, cargo-deny, trufflehog), Android build (4 ABIs).
 
-### Requirements Met
+## Changelog
 
-- ✅ DNS Server & Client locally without intermediary
-- ✅ Parental Control
-- ✅ Local VPN
-- ✅ Resource efficiency (target: 20% less RAM than AdGuard Home)
-- ✅ No Redis dependency
-- ✅ No AdGuard Home dependency in final product
-- ✅ Separate from AURES-Takwine and SOVEREIGN ZERO
+See [releases](https://github.com/AURES-DZ/sanad-dns-core/releases) for debug build history. Formal changelog will accompany the first stable release.
 
----
+## Contributing
 
-**SANAD-DNS** — Sovereign High-Performance DNS Platform
+See [CONTRIBUTING.md](CONTRIBUTING.md) (if present) or open an issue/PR. CI must pass on all jobs.
+
+## Security
+
+See [SECURITY.md](SECURITY.md) (if present) for vulnerability reporting. Security audit runs on every PR.
+
+## License
+
+GPL-3.0-or-later — see [LICENSE](LICENSE).
