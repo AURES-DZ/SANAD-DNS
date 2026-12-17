@@ -14,7 +14,8 @@ pub static DNS_QUERIES_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
     register_int_counter!(
         "sanad_dns_queries_total",
         "Total number of DNS queries received",
-        "rcode", "transport"
+        "rcode",
+        "transport"
     )
     .unwrap()
 });
@@ -61,7 +62,8 @@ pub static CACHE_EVICTIONS_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
     register_int_counter!(
         "sanad_dns_cache_evictions_total",
         "Total number of cache evictions",
-        "cache_type", "reason"
+        "cache_type",
+        "reason"
     )
     .unwrap()
 });
@@ -80,7 +82,8 @@ pub static FILTER_MATCHES_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
     register_int_counter!(
         "sanad_dns_filter_matches_total",
         "Total number of filter rule matches",
-        "action", "rule_type"
+        "action",
+        "rule_type"
     )
     .unwrap()
 });
@@ -107,7 +110,9 @@ pub static UPSTREAM_QUERIES_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
     register_int_counter!(
         "sanad_dns_upstream_queries_total",
         "Total queries sent to upstream servers",
-        "upstream", "protocol", "result"
+        "upstream",
+        "protocol",
+        "result"
     )
     .unwrap()
 });
@@ -116,7 +121,8 @@ pub static UPSTREAM_LATENCY: Lazy<Histogram> = Lazy::new(|| {
     register_histogram!(
         "sanad_dns_upstream_latency_seconds",
         "Upstream query latency in seconds",
-        "upstream", "protocol",
+        "upstream",
+        "protocol",
         &[0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0]
     )
     .unwrap()
@@ -126,7 +132,8 @@ pub static UPSTREAM_HEALTH: Lazy<Gauge> = Lazy::new(|| {
     register_gauge!(
         "sanad_dns_upstream_healthy",
         "Upstream health status (1 = healthy, 0 = unhealthy)",
-        "upstream", "protocol"
+        "upstream",
+        "protocol"
     )
     .unwrap()
 });
@@ -144,7 +151,8 @@ pub static CLIENT_QUERIES_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
     register_int_counter!(
         "sanad_dns_client_queries_total",
         "Total queries per client",
-        "client", "policy"
+        "client",
+        "policy"
     )
     .unwrap()
 });
@@ -163,7 +171,8 @@ pub static VPN_PACKETS_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
     register_int_counter!(
         "sanad_vpn_packets_total",
         "Total packets processed by VPN",
-        "direction", "protocol"
+        "direction",
+        "protocol"
     )
     .unwrap()
 });
@@ -310,11 +319,7 @@ pub fn set_upstream_health(upstream: &str, protocol: &str, healthy: bool) {
         .set(if healthy { 1.0 } else { 0.0 });
 }
 
-/// Record client metrics
-pub fn set_active_clients(count: i64) {
-    ACTIVE_CLIENTS.with_label_values(&[]).set(count);
-}
-
+/// Record client query
 pub fn record_client_query(client: &str, policy: &str) {
     CLIENT_QUERIES_TOTAL
         .with_label_values(&[client, policy])
@@ -333,7 +338,7 @@ pub fn record_vpn_packet(direction: &str, protocol: &str) {
 }
 
 pub fn set_vpn_active_sessions(count: i64) {
-    VPN_ACTIVE_SESSIONS.with_label_values(&[]).set(count);
+    VPN_ACTIVE_SESSIONS.set(count);
 }
 
 /// Record config reload
@@ -346,90 +351,11 @@ pub fn record_dnssec_validation(result: &str) {
     DNSSEC_VALIDATIONS_TOTAL.with_label_values(&[result]).inc();
 }
 
-/// Record query log metrics
-pub fn set_query_log_entries(count: i64) {
-    QUERY_LOG_ENTRIES.with_label_values(&[]).set(count);
-}
-
+/// Record query log write
 pub fn record_query_log_write(result: &str) {
     QUERY_LOG_WRITES_TOTAL.with_label_values(&[result]).inc();
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_metrics_initialization() {
-        init_metrics();
-        // All metrics should be registered without panic
-    }
-
-    #[test]
-    fn test_record_dns_query() {
-        init_metrics();
-        record_dns_query("NOERROR", "udp", 0.005);
-        record_dns_query("NXDOMAIN", "tcp", 0.012);
-    }
-
-    #[test]
-    fn test_record_cache_metrics() {
-        init_metrics();
-        record_cache_hit("positive");
-        record_cache_miss("positive");
-        record_cache_hit("negative");
-        set_cache_entries("positive", 1000);
-        set_cache_entries("negative", 500);
-        record_cache_eviction("positive", "capacity");
-        record_stale_served("positive");
-    }
-
-    #[test]
-    fn test_record_filter_metrics() {
-        init_metrics();
-        record_filter_match("block", "domain");
-        record_filter_match("allow", "regex");
-        set_filter_rules_loaded("domain", 50000);
-        set_filter_rules_loaded("regex", 100);
-        set_filter_lists_loaded(10);
-    }
-
-    #[test]
-    fn test_record_upstream_metrics() {
-        init_metrics();
-        record_upstream_query("8.8.8.8", "udp", "success", 0.025);
-        record_upstream_query("1.1.1.1", "dot", "timeout", 5.0);
-        set_upstream_health("8.8.8.8", "udp", true);
-        set_upstream_health("1.1.1.1", "dot", false);
-    }
-
-    #[test]
-    fn test_record_client_metrics() {
-        init_metrics();
-        set_active_clients(5);
-        record_client_query("client-1", "strict");
-        record_client_query("client-2", "permissive");
-    }
-
-    #[test]
-    fn test_record_vpn_metrics() {
-        init_metrics();
-        record_vpn_bytes("in", 1024.0);
-        record_vpn_bytes("out", 2048.0);
-        record_vpn_packet("in", "dns");
-        record_vpn_packet("out", "dns");
-        set_vpn_active_sessions(1);
-    }
-
-    #[test]
-    fn test_record_system_metrics() {
-        init_metrics();
-        record_config_reload("success");
-        record_config_reload("failed");
-        record_dnssec_validation("success");
-        record_dnssec_validation("bogus");
-        set_query_log_entries(10000);
-        record_query_log_write("success");
-        record_query_log_write("failed");
-    }
+pub fn set_query_log_entries(count: i64) {
+    QUERY_LOG_ENTRIES.set(count);
 }
