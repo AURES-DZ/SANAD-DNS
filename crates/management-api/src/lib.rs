@@ -6,8 +6,10 @@
 //! - Filter list management
 //! - Query log access
 //! - Client policy management
+//! - Prometheus metrics
 
 pub mod handlers;
+pub mod metrics;
 pub mod middleware;
 pub mod models;
 pub mod routes;

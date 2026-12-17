@@ -26,10 +26,13 @@
     
     <!-- Dashboard -->
     <string name="dashboard_title">Dashboard</string>
+    <string name="status">Status</string>
     <string name="status_running">Running</string>
     <string name="status_stopped">Stopped</string>
     <string name="status_starting">Starting…</string>
     <string name="status_error">Error</string>
+    <string name="vpn_start">Start VPN</string>
+    <string name="vpn_stop">Stop VPN</string>
     <string name="queries_total">Total Queries</string>
     <string name="queries_blocked">Blocked</string>
     <string name="queries_allowed">Allowed</string>
@@ -37,6 +40,15 @@
     <string name="cache_hit_rate">Cache Hit Rate</string>
     <string name="avg_latency">Avg Latency</string>
     <string name="ms">ms</string>
+
+    <!-- Navigation -->
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_query_log">Query Log</string>
+    <string name="nav_filter_lists">Filter Lists</string>
+    <string name="nav_custom_rules">Custom Rules</string>
+    <string name="nav_dns_settings">DNS Settings</string>
+    <string name="nav_parental_control">Parental Control</string>
+    <string name="nav_settings">Settings</string>
     
     <!-- DNS Settings -->
     <string name="dns_settings">DNS Settings</string>

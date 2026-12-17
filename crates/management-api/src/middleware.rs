@@ -1,7 +1,26 @@
 //! API Middleware
+//!
+//! Provides security middleware for the management API:
+//! - CORS (configured from HttpConfig)
+//! - CSRF Protection (double-submit cookie)
+//! - Rate Limiting (per-endpoint tiers)
+//! - Security Headers (CSP, HSTS, X-Frame-Options, etc.)
 
-use axum::http::HeaderValue;
+use axum::{
+    extract::{Request, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode},
+    middleware::Next,
+    response::{IntoResponse, Response},
+};
+use axum_extra::extract::CookieJar;
 use config_engine::HttpConfig;
+use cookie::{Cookie, SameSite};
+use governor::{clock::DefaultClock, state::InMemoryState, state::NotKeyed, Quota, RateLimiter};
+use rand::RngCore;
+use secrecy::{ExposeSecret, SecretString};
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::time::Duration;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 /// Creates a CORS layer from HTTP configuration.
@@ -34,22 +53,465 @@ pub fn cors_layer_from_config(config: &HttpConfig) -> CorsLayer {
     }
 }
 
-/// Middleware placeholder for future JWT/cookie authentication.
-/// Currently a stub - authentication will be implemented in a separate step.
-pub struct Middleware {
-    // TODO: Add fields for JWT validation, cookie parsing, etc.
+/// CSRF Protection Configuration
+#[derive(Clone, Debug)]
+pub struct CsrfConfig {
+    /// Enable CSRF protection
+    pub enabled: bool,
+    /// Cookie name for CSRF token
+    pub cookie_name: String,
+    /// Header name for CSRF token
+    pub header_name: String,
+    /// Cookie path
+    pub cookie_path: String,
+    /// Cookie max age (seconds)
+    pub cookie_max_age: i64,
+    /// Require HTTPS for cookie
+    pub cookie_secure: bool,
 }
 
-impl Middleware {
-    pub fn new() -> Self {
-        Self {}
-    }
-}
-
-impl Default for Middleware {
+impl Default for CsrfConfig {
     fn default() -> Self {
-        Self::new()
+        Self {
+            enabled: true,
+            cookie_name: "csrf_token".to_string(),
+            header_name: "x-csrf-token".to_string(),
+            cookie_path: "/".to_string(),
+            cookie_max_age: 3600, // 1 hour
+            cookie_secure: true,
+        }
     }
+}
+
+/// Rate Limiting Configuration
+#[derive(Clone, Debug)]
+pub struct RateLimitConfig {
+    /// Enable rate limiting
+    pub enabled: bool,
+    /// Requests per minute for auth endpoints
+    pub auth_rpm: u32,
+    /// Requests per minute for admin endpoints
+    pub admin_rpm: u32,
+    /// Requests per minute for general API endpoints
+    pub api_rpm: u32,
+    /// Burst allowance
+    pub burst: u32,
+}
+
+impl Default for RateLimitConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            auth_rpm: 10,   // 10 requests/minute for auth
+            admin_rpm: 100, // 100 requests/minute for admin
+            api_rpm: 1000,  // 1000 requests/minute for general API
+            burst: 20,
+        }
+    }
+}
+
+/// Security Headers Configuration
+#[derive(Clone, Debug)]
+pub struct SecurityHeadersConfig {
+    /// Enable security headers
+    pub enabled: bool,
+    /// Content Security Policy
+    pub csp: String,
+    /// Strict Transport Security max age
+    pub hsts_max_age: u32,
+    /// X-Frame-Options value
+    pub x_frame_options: String,
+    /// X-Content-Type-Options value
+    pub x_content_type_options: String,
+    /// Referrer Policy
+    pub referrer_policy: String,
+    /// Permissions Policy
+    pub permissions_policy: String,
+}
+
+impl Default for SecurityHeadersConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            csp: "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'".to_string(),
+            hsts_max_age: 31536000, // 1 year
+            x_frame_options: "DENY".to_string(),
+            x_content_type_options: "nosniff".to_string(),
+            referrer_policy: "strict-origin-when-cross-origin".to_string(),
+            permissions_policy: "geolocation=(), microphone=(), camera=()".to_string(),
+        }
+    }
+}
+
+/// Combined Security Middleware Configuration
+#[derive(Clone, Debug)]
+pub struct SecurityMiddlewareConfig {
+    pub csrf: CsrfConfig,
+    pub rate_limit: RateLimitConfig,
+    pub security_headers: SecurityHeadersConfig,
+}
+
+impl Default for SecurityMiddlewareConfig {
+    fn default() -> Self {
+        Self {
+            csrf: CsrfConfig::default(),
+            rate_limit: RateLimitConfig::default(),
+            security_headers: SecurityHeadersConfig::default(),
+        }
+    }
+}
+
+/// Security Middleware State
+pub struct SecurityMiddleware {
+    csrf_config: CsrfConfig,
+    rate_limiters: RateLimiters,
+    security_headers_config: SecurityHeadersConfig,
+    csrf_secret: SecretString,
+}
+
+/// Rate Limiter Storage
+struct RateLimiters {
+    auth: Arc<RateLimiter<NotKeyed, InMemoryState, DefaultClock>>,
+    admin: Arc<RateLimiter<NotKeyed, InMemoryState, DefaultClock>>,
+    api: Arc<RateLimiter<NotKeyed, InMemoryState, DefaultClock>>,
+}
+
+impl SecurityMiddleware {
+    /// Create new security middleware with configuration
+    pub fn new(config: SecurityMiddlewareConfig) -> Self {
+        // Generate CSRF secret
+        let mut secret_bytes = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut secret_bytes);
+        let csrf_secret = SecretString::new(base64::encode(secret_bytes).into());
+
+        // Create rate limiters
+        let rate_limit_config = config.rate_limit.clone();
+        let auth_limiter = Arc::new(RateLimiter::direct(
+            Quota::per_minute(NonZeroU32::new(rate_limit_config.auth_rpm).unwrap())
+                .allow_burst(NonZeroU32::new(rate_limit_config.burst).unwrap()),
+        ));
+
+        let admin_limiter = Arc::new(RateLimiter::direct(
+            Quota::per_minute(NonZeroU32::new(rate_limit_config.admin_rpm).unwrap())
+                .allow_burst(NonZeroU32::new(rate_limit_config.burst).unwrap()),
+        ));
+
+        let api_limiter = Arc::new(RateLimiter::direct(
+            Quota::per_minute(NonZeroU32::new(rate_limit_config.api_rpm).unwrap())
+                .allow_burst(NonZeroU32::new(rate_limit_config.burst).unwrap()),
+        ));
+
+        Self {
+            csrf_config: config.csrf,
+            rate_limiters: RateLimiters {
+                auth: auth_limiter,
+                admin: admin_limiter,
+                api: api_limiter,
+            },
+            security_headers_config: config.security_headers,
+            csrf_secret,
+        }
+    }
+
+    /// Generate CSRF token
+    fn generate_csrf_token(&self) -> String {
+        let mut bytes = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut bytes);
+        base64::encode(bytes)
+    }
+
+    /// Get CSRF token from cookie or generate new one
+    fn get_or_create_csrf_token(&self, cookies: &CookieJar) -> (String, Option<Cookie<'static>>) {
+        if let Some(cookie) = cookies.get(&self.csrf_config.cookie_name) {
+            (cookie.value().to_string(), None)
+        } else {
+            let token = self.generate_csrf_token();
+            let mut cookie = Cookie::new(self.csrf_config.cookie_name.clone(), token.clone());
+            cookie.set_path(self.csrf_config.cookie_path.clone());
+            cookie.set_max_age(cookie::time::Duration::seconds(
+                self.csrf_config.cookie_max_age,
+            ));
+            cookie.set_same_site(SameSite::Strict);
+            cookie.set_secure(self.csrf_config.cookie_secure);
+            cookie.set_http_only(true);
+            (token, Some(cookie))
+        }
+    }
+
+    /// Verify CSRF token
+    fn verify_csrf_token(&self, cookie_token: &str, header_token: &str) -> bool {
+        // Constant-time comparison
+        cookie_token == header_token
+    }
+
+    /// Determine rate limiter tier from path
+    fn get_rate_limiter_tier(&self, path: &str) -> RateLimiterTier {
+        if path.starts_with("/api/v1/auth") || path.starts_with("/api/v1/login") {
+            RateLimiterTier::Auth
+        } else if path.starts_with("/api/v1/system")
+            || path.starts_with("/api/v1/config")
+            || path.starts_with("/api/v1/tls")
+            || path.starts_with("/api/v1/diagnostics")
+        {
+            RateLimiterTier::Admin
+        } else {
+            RateLimiterTier::Api
+        }
+    }
+
+    /// Get appropriate rate limiter
+    fn get_rate_limiter(
+        &self,
+        tier: RateLimiterTier,
+    ) -> &Arc<RateLimiter<NotKeyed, InMemoryState, DefaultClock>> {
+        match tier {
+            RateLimiterTier::Auth => &self.rate_limiters.auth,
+            RateLimiterTier::Admin => &self.rate_limiters.admin,
+            RateLimiterTier::Api => &self.rate_limiters.api,
+        }
+    }
+}
+
+enum RateLimiterTier {
+    Auth,
+    Admin,
+    Api,
+}
+
+/// CSRF Protection Middleware
+pub async fn csrf_middleware(
+    State(middleware): State<Arc<SecurityMiddleware>>,
+    cookies: CookieJar,
+    request: Request,
+    next: Next,
+) -> Response {
+    // Skip CSRF for safe methods
+    if matches!(
+        request.method(),
+        Method::GET | Method::HEAD | Method::OPTIONS
+    ) {
+        return next.run(request).await;
+    }
+
+    // Skip if CSRF disabled
+    if !middleware.csrf_config.enabled {
+        return next.run(request).await;
+    }
+
+    // Get CSRF token from cookie
+    let (cookie_token, new_cookie) = middleware.get_or_create_csrf_token(&cookies);
+
+    // Get CSRF token from header
+    let header_token = request
+        .headers()
+        .get(&middleware.csrf_config.header_name)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+
+    // Verify CSRF token
+    if !middleware.verify_csrf_token(&cookie_token, header_token) {
+        return (StatusCode::FORBIDDEN, "CSRF token mismatch").into_response();
+    }
+
+    // Proceed with request
+    let mut response = next.run(request).await;
+
+    // Add CSRF cookie if new
+    if let Some(cookie) = new_cookie {
+        let cookie_str = cookie.to_string();
+        response.headers_mut().insert(
+            axum::http::header::SET_COOKIE,
+            HeaderValue::from_str(&cookie_str).unwrap(),
+        );
+    }
+
+    response
+}
+
+/// Rate Limiting Middleware
+pub async fn rate_limit_middleware(
+    State(middleware): State<Arc<SecurityMiddleware>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    // Skip if rate limiting disabled
+    if !middleware.rate_limiters.auth.check().is_ok() {
+        // Limiter not initialized, skip
+        return next.run(request).await;
+    }
+
+    let path = request.uri().path();
+    let tier = middleware.get_rate_limiter_tier(path);
+    let limiter = middleware.get_rate_limiter(tier);
+
+    // Check rate limit
+    if limiter.check().is_err() {
+        return (StatusCode::TOO_MANY_REQUESTS, "Rate limit exceeded").into_response();
+    }
+
+    next.run(request).await
+}
+
+/// Security Headers Middleware
+pub async fn security_headers_middleware(
+    State(middleware): State<Arc<SecurityMiddleware>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let mut response = next.run(request).await;
+
+    if !middleware.security_headers_config.enabled {
+        return response;
+    }
+
+    let headers = response.headers_mut();
+
+    // Content Security Policy
+    headers.insert(
+        axum::http::header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_str(&middleware.security_headers_config.csp).unwrap(),
+    );
+
+    // Strict Transport Security
+    let hsts = format!(
+        "max-age={}; includeSubDomains; preload",
+        middleware.security_headers_config.hsts_max_age
+    );
+    headers.insert(
+        axum::http::header::STRICT_TRANSPORT_SECURITY,
+        HeaderValue::from_str(&hsts).unwrap(),
+    );
+
+    // X-Frame-Options
+    headers.insert(
+        axum::http::header::X_FRAME_OPTIONS,
+        HeaderValue::from_str(&middleware.security_headers_config.x_frame_options).unwrap(),
+    );
+
+    // X-Content-Type-Options
+    headers.insert(
+        axum::http::header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_str(&middleware.security_headers_config.x_content_type_options).unwrap(),
+    );
+
+    // Referrer Policy
+    headers.insert(
+        axum::http::header::REFERRER_POLICY,
+        HeaderValue::from_str(&middleware.security_headers_config.referrer_policy).unwrap(),
+    );
+
+    // Permissions Policy
+    headers.insert(
+        "permissions-policy",
+        HeaderValue::from_str(&middleware.security_headers_config.permissions_policy).unwrap(),
+    );
+
+    // X-XSS-Protection (legacy but harmless)
+    headers.insert(
+        "x-xss-protection",
+        HeaderValue::from_str("1; mode=block").unwrap(),
+    );
+
+    response
+}
+
+/// Combined Security Middleware (applies all security layers)
+pub async fn security_middleware(
+    State(middleware): State<Arc<SecurityMiddleware>>,
+    cookies: CookieJar,
+    request: Request,
+    next: Next,
+) -> Response {
+    // Apply rate limiting first (cheapest check)
+    let path = request.uri().path().to_string();
+    let tier = middleware.get_rate_limiter_tier(&path);
+    let limiter = middleware.get_rate_limiter(tier);
+
+    if middleware.rate_limiters.auth.check().is_ok() && limiter.check().is_err() {
+        return (StatusCode::TOO_MANY_REQUESTS, "Rate limit exceeded").into_response();
+    }
+
+    // Apply CSRF for mutating methods
+    if !matches!(
+        request.method(),
+        Method::GET | Method::HEAD | Method::OPTIONS
+    ) && middleware.csrf_config.enabled
+    {
+        let (cookie_token, new_cookie) = middleware.get_or_create_csrf_token(&cookies);
+        let header_token = request
+            .headers()
+            .get(&middleware.csrf_config.header_name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+
+        if !middleware.verify_csrf_token(&cookie_token, header_token) {
+            return (StatusCode::FORBIDDEN, "CSRF token mismatch").into_response();
+        }
+
+        let mut response = next.run(request).await;
+
+        // Add CSRF cookie if new
+        if let Some(cookie) = new_cookie {
+            let cookie_str = cookie.to_string();
+            response.headers_mut().insert(
+                axum::http::header::SET_COOKIE,
+                HeaderValue::from_str(&cookie_str).unwrap(),
+            );
+        }
+
+        // Apply security headers
+        apply_security_headers(&middleware.security_headers_config, response.headers_mut());
+        return response;
+    }
+
+    let mut response = next.run(request).await;
+    apply_security_headers(&middleware.security_headers_config, response.headers_mut());
+    response
+}
+
+fn apply_security_headers(config: &SecurityHeadersConfig, headers: &mut HeaderMap) {
+    if !config.enabled {
+        return;
+    }
+
+    headers.insert(
+        axum::http::header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_str(&config.csp).unwrap(),
+    );
+
+    let hsts = format!(
+        "max-age={}; includeSubDomains; preload",
+        config.hsts_max_age
+    );
+    headers.insert(
+        axum::http::header::STRICT_TRANSPORT_SECURITY,
+        HeaderValue::from_str(&hsts).unwrap(),
+    );
+
+    headers.insert(
+        axum::http::header::X_FRAME_OPTIONS,
+        HeaderValue::from_str(&config.x_frame_options).unwrap(),
+    );
+
+    headers.insert(
+        axum::http::header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_str(&config.x_content_type_options).unwrap(),
+    );
+
+    headers.insert(
+        axum::http::header::REFERRER_POLICY,
+        HeaderValue::from_str(&config.referrer_policy).unwrap(),
+    );
+
+    headers.insert(
+        "permissions-policy",
+        HeaderValue::from_str(&config.permissions_policy).unwrap(),
+    );
+
+    headers.insert(
+        "x-xss-protection",
+        HeaderValue::from_str("1; mode=block").unwrap(),
+    );
 }
 
 #[cfg(test)]

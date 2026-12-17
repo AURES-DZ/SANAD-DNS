@@ -63,6 +63,113 @@ impl ConfigValidator {
             }
         }
 
+        // Validate DoH configuration
+        if dns.enable_doh {
+            if dns.doh.port == 0 {
+                return Err(ConfigError::InvalidValue("dns.doh.port cannot be 0".into()).into());
+            }
+            // DoH requires TLS for inbound connections
+            if dns.doh.tls_config.is_none() {
+                return Err(ConfigError::MissingField(
+                    "dns.doh.tls_config is required when DoH is enabled (DoH requires TLS)".into(),
+                )
+                .into());
+            }
+            // Validate TLS config if present
+            if let Some(tls) = &dns.doh.tls_config {
+                self.validate_tls(tls)?;
+            }
+        }
+
+        // Validate DoT configuration
+        if dns.enable_dot {
+            if dns.dot.port == 0 {
+                return Err(ConfigError::InvalidValue("dns.dot.port cannot be 0".into()).into());
+            }
+            // DoT requires TLS
+            if dns.dot.tls_config.is_none() {
+                return Err(ConfigError::MissingField(
+                    "dns.dot.tls_config is required when DoT is enabled (DoT requires TLS)".into(),
+                )
+                .into());
+            }
+            if let Some(tls) = &dns.dot.tls_config {
+                self.validate_tls(tls)?;
+            }
+        }
+
+        // Validate DoQ configuration
+        if dns.enable_doq {
+            if dns.doq.port == 0 {
+                return Err(ConfigError::InvalidValue("dns.doq.port cannot be 0".into()).into());
+            }
+            // DoQ requires TLS
+            if dns.doq.tls_config.is_none() {
+                return Err(ConfigError::MissingField(
+                    "dns.doq.tls_config is required when DoQ is enabled (DoQ requires TLS)".into(),
+                )
+                .into());
+            }
+            if let Some(tls) = &dns.doq.tls_config {
+                self.validate_tls(tls)?;
+            }
+        }
+
+        // Validate TTL policy if present
+        if let Some(ttl_policy) = &dns.ttl_policy {
+            self.validate_ttl_policy(ttl_policy)?;
+        }
+
+        // Validate negative cache config if present
+        if let Some(negative_cache) = &dns.negative_cache {
+            self.validate_negative_cache(negative_cache)?;
+        }
+
+        Ok(())
+    }
+
+    fn validate_ttl_policy(&self, ttl: &TtlPolicyConfig) -> Result<()> {
+        if ttl.min_ttl == 0 {
+            return Err(
+                ConfigError::InvalidValue("dns.ttl_policy.min_ttl cannot be 0".into()).into(),
+            );
+        }
+        if ttl.max_ttl < ttl.min_ttl {
+            return Err(ConfigError::InvalidValue(
+                "dns.ttl_policy.max_ttl must be >= min_ttl".into(),
+            )
+            .into());
+        }
+        if ttl.negative_ttl == 0 {
+            return Err(ConfigError::InvalidValue(
+                "dns.ttl_policy.negative_ttl cannot be 0".into(),
+            )
+            .into());
+        }
+        if ttl.stale_refresh_timeout_ms == 0 {
+            return Err(ConfigError::InvalidValue(
+                "dns.ttl_policy.stale_refresh_timeout_ms cannot be 0".into(),
+            )
+            .into());
+        }
+        if let Some(stale_ttl) = ttl.stale_ttl {
+            if stale_ttl < ttl.min_ttl {
+                return Err(ConfigError::InvalidValue(
+                    "dns.ttl_policy.stale_ttl must be >= min_ttl".into(),
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_negative_cache(&self, nc: &NegativeCacheConfig) -> Result<()> {
+        if nc.max_negative_ttl > 0 && nc.max_negative_ttl < 1 {
+            return Err(ConfigError::InvalidValue(
+                "dns.negative_cache.max_negative_ttl must be >= 1 when set".into(),
+            )
+            .into());
+        }
         Ok(())
     }
 

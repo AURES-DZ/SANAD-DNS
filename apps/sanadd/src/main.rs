@@ -13,8 +13,9 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 use config_engine::{ConfigLoader, ConfigValidator, ConfigWatcher, SanadConfig};
 use dns_engine::SanadDnsEngine;
 use dns_protocol::{
-    DnsServerManager, DohServer, DohServerConfig, TcpServer, TcpServerConfig, UdpServer,
-    UdpServerConfig,
+    build_server_config_rustls, build_server_config_tokio, DnsServerManager, DohServer,
+    DohServerConfig, DoqServer, DoqServerConfig, DotServer, DotServerConfig, TcpServer,
+    TcpServerConfig, UdpServer, UdpServerConfig,
 };
 use management_api::{start_server as start_mgmt_api, ApiState};
 
@@ -106,26 +107,87 @@ async fn main() -> Result<()> {
 
     // DoH Server (if enabled)
     if config.dns.enable_doh {
+        let doh_tls = config
+            .dns
+            .doh
+            .tls_config
+            .as_ref()
+            .context("DoH is enabled but tls_config is missing (required for DoH)")?;
+        // DoH terminates TLS with tokio-rustls (like DoT): the workspace
+        // rustls 0.23 config cannot drive tokio_rustls::TlsAcceptor, which
+        // carries rustls 0.21 (see tls_config.rs).
+        let doh_tls_config_arc = build_server_config_tokio(doh_tls)
+            .context("Failed to build DoH TLS config from certificates")?;
+
         let doh_config = DohServerConfig {
-            bind_addr: format!("{}:{}", config.dns.listen_address, config.dns.port + 1).parse()?, // 443 typically
-            path: "/dns-query".to_string(),
+            bind_addr: format!("{}:{}", config.dns.listen_address, config.dns.doh.port).parse()?,
+            path: config.dns.doh.path.clone(),
             max_body_size: 65536,
             request_timeout: Duration::from_secs(10),
             enable_json: true,
-            tls_config: None, // Would load from config
+            tls_config: Some(doh_tls_config_arc),
         };
         let doh_handler = engine.clone() as Arc<dyn dns_protocol::RequestHandler>;
         server_manager.add_server(Box::new(DohServer::new(doh_config, doh_handler)));
+        info!(
+            "DoH server configured on {}:{}",
+            config.dns.listen_address, config.dns.doh.port
+        );
     }
 
     // DoT Server (if enabled)
     if config.dns.enable_dot {
-        // Would load TLS config
+        let dot_tls = config
+            .dns
+            .dot
+            .tls_config
+            .as_ref()
+            .context("DoT is enabled but tls_config is missing (required for DoT)")?;
+        let dot_tls_config = build_server_config_tokio(dot_tls)
+            .context("Failed to build DoT TLS config from certificates")?;
+
+        let dot_config = DotServerConfig {
+            bind_addr: format!("{}:{}", config.dns.listen_address, config.dns.dot.port).parse()?,
+            tls_config: dot_tls_config,
+            max_packet_size: 4096,
+            max_connections: 1000,
+            request_timeout: Duration::from_secs(10),
+            keepalive: Some(Duration::from_secs(30)),
+        };
+        let dot_handler = engine.clone() as Arc<dyn dns_protocol::RequestHandler>;
+        server_manager.add_server(Box::new(DotServer::new(dot_config, dot_handler)));
+        info!(
+            "DoT server configured on {}:{}",
+            config.dns.listen_address, config.dns.dot.port
+        );
     }
 
     // DoQ Server (if enabled)
     if config.dns.enable_doq {
-        // Would load TLS config
+        let doq_tls = config
+            .dns
+            .doq
+            .tls_config
+            .as_ref()
+            .context("DoQ is enabled but tls_config is missing (required for DoQ)")?;
+        let doq_tls_config = build_server_config_rustls(doq_tls)
+            .context("Failed to build DoQ TLS config from certificates")?;
+
+        let doq_config = DoqServerConfig {
+            bind_addr: format!("{}:{}", config.dns.listen_address, config.dns.doq.port).parse()?,
+            tls_config: doq_tls_config,
+            max_packet_size: 4096,
+            max_connections: 1000,
+            request_timeout: Duration::from_secs(10),
+            idle_timeout: Duration::from_secs(30),
+            keepalive_interval: Duration::from_secs(10),
+        };
+        let doq_handler = engine.clone() as Arc<dyn dns_protocol::RequestHandler>;
+        server_manager.add_server(Box::new(DoqServer::new(doq_config, doq_handler)));
+        info!(
+            "DoQ server configured on {}:{}",
+            config.dns.listen_address, config.dns.doq.port
+        );
     }
 
     // Start DNS servers

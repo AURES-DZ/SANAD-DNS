@@ -32,6 +32,11 @@ class SanadManager(private val context: Context) : LifecycleObserver {
     // Engine state
     private var isRunning = false
 
+    /**
+     * Check if the DNS engine is currently running
+     */
+    fun isRunning(): Boolean = isRunning
+
     // Callbacks
     private val statsListeners = ConcurrentHashMap<OnStatsListener, Boolean>()
     private val logListeners = ConcurrentHashMap<OnQueryLogListener, Boolean>()
@@ -172,6 +177,34 @@ class SanadManager(private val context: Context) : LifecycleObserver {
                 sanadCore.exportQueryLogCsv(limit, offset)
             } catch (e: Throwable) {
                 Log.e(TAG, "Failed to export CSV", e)
+                null
+            }
+        }
+    }
+
+    /**
+     * Clear query log
+     */
+    suspend fun clearQueryLog(): Boolean {
+        return withContext(Dispatchers.IO) {
+            try {
+                sanadCore.clearQueryLog()
+            } catch (e: Throwable) {
+                Log.e(TAG, "Failed to clear query log", e)
+                false
+            }
+        }
+    }
+
+    /**
+     * Export configuration
+     */
+    suspend fun exportConfig(): String? {
+        return withContext(Dispatchers.IO) {
+            try {
+                sanadCore.exportConfig()
+            } catch (e: Throwable) {
+                Log.e(TAG, "Failed to export config", e)
                 null
             }
         }

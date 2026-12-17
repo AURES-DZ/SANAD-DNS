@@ -68,8 +68,12 @@ pub struct TtlPolicy {
     pub negative_ttl: u32,
     /// Enable serve-stale (RFC 8767)
     pub serve_stale_enabled: bool,
-    /// Maximum stale TTL in seconds (how long to serve expired entries)
+    /// Maximum stale TTL in seconds (how long to serve expired entries after TTL expiry)
+    /// When None, defaults to max_ttl for backward compatibility
     pub stale_ttl: Option<u32>,
+    /// Maximum time to wait for upstream refresh before serving stale (milliseconds)
+    /// This implements the RFC 8767 "stale-while-revalidate" behavior
+    pub stale_refresh_timeout_ms: u64,
     /// TTL for CNAME chains in seconds
     pub cname_ttl: u32,
     /// Respect authoritative TTL (don't override)
@@ -87,11 +91,30 @@ impl Default for TtlPolicy {
             max_ttl: 86400,    // 24 hours maximum
             negative_ttl: 300, // 5 minutes for negative responses
             serve_stale_enabled: true,
-            stale_ttl: Some(86400), // 24 hours stale
-            cname_ttl: 3600,        // 1 hour for CNAME
+            stale_ttl: Some(86400),         // 24 hours stale
+            stale_refresh_timeout_ms: 1800, // 1.8 seconds for upstream refresh
+            cname_ttl: 3600,                // 1 hour for CNAME
             respect_authoritative: true,
             wildcard_ttl: 3600, // 1 hour for wildcard
             referral_ttl: 3600, // 1 hour for referrals
+        }
+    }
+}
+
+impl TtlPolicy {
+    /// Create a TtlPolicy from config-engine's TtlPolicyConfig
+    pub fn from_config(config: &config_engine::TtlPolicyConfig) -> Self {
+        Self {
+            min_ttl: config.min_ttl,
+            max_ttl: config.max_ttl,
+            negative_ttl: config.negative_ttl,
+            serve_stale_enabled: config.serve_stale_enabled,
+            stale_ttl: config.stale_ttl,
+            stale_refresh_timeout_ms: config.stale_refresh_timeout_ms,
+            cname_ttl: config.cname_ttl,
+            respect_authoritative: config.respect_authoritative,
+            wildcard_ttl: config.wildcard_ttl,
+            referral_ttl: config.referral_ttl,
         }
     }
 }
@@ -105,7 +128,8 @@ impl TtlPolicy {
             negative_ttl: 3600, // 1 hour
             serve_stale_enabled: true,
             stale_ttl: Some(604800), // 1 week stale
-            cname_ttl: 86400,        // 1 day
+            stale_refresh_timeout_ms: 1800,
+            cname_ttl: 86400, // 1 day
             respect_authoritative: true,
             wildcard_ttl: 86400,
             referral_ttl: 86400,
@@ -120,6 +144,7 @@ impl TtlPolicy {
             negative_ttl: 60, // 1 minute
             serve_stale_enabled: false,
             stale_ttl: None,
+            stale_refresh_timeout_ms: 1800,
             cname_ttl: 300, // 5 minutes
             respect_authoritative: true,
             wildcard_ttl: 300,
@@ -135,6 +160,7 @@ impl TtlPolicy {
             negative_ttl: 5, // 5 seconds
             serve_stale_enabled: true,
             stale_ttl: Some(30), // 30 seconds stale
+            stale_refresh_timeout_ms: 500,
             cname_ttl: 10,
             respect_authoritative: false,
             wildcard_ttl: 10,
@@ -186,6 +212,25 @@ impl TtlPolicy {
     /// Get maximum age for stale serving
     pub fn max_stale_age(&self) -> Option<Duration> {
         self.stale_ttl.map(|s| Duration::from_secs(s as u64))
+    }
+
+    /// Get the stale refresh timeout (RFC 8767 stale-while-revalidate)
+    /// This is the maximum time to wait for upstream refresh before serving stale
+    pub fn stale_refresh_timeout(&self) -> Duration {
+        Duration::from_millis(self.stale_refresh_timeout_ms)
+    }
+
+    /// Check if stale serving is allowed for an expired entry (RFC 8767)
+    /// Returns (can_serve_stale, is_within_stale_window)
+    /// - can_serve_stale: true if stale serving is enabled and entry is within stale_ttl window
+    /// - is_within_stale_window: true if entry age is within stale_ttl (regardless of serve_stale_enabled)
+    pub fn stale_status(&self, entry_age: Duration) -> (bool, bool) {
+        let stale_ttl_duration = self.stale_ttl.map(|s| Duration::from_secs(s as u64));
+        let within_stale_window =
+            stale_ttl_duration.map_or(false, |stale_ttl| entry_age < stale_ttl);
+
+        let can_serve = self.serve_stale_enabled && within_stale_window;
+        (can_serve, within_stale_window)
     }
 }
 

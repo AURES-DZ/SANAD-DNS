@@ -73,6 +73,12 @@ class SanadCore {
         private external fun exportQueryLogCsv(handle: Long, limit: Int, offset: Int): String
 
         @Suppress("UNUSED_PARAMETER")
+        private external fun clearQueryLog(handle: Long): Boolean
+
+        @Suppress("UNUSED_PARAMETER")
+        private external fun exportConfig(handle: Long): String
+
+        @Suppress("UNUSED_PARAMETER")
         private external fun addCustomRule(handle: Long, pattern: String, action: String, comment: String): Boolean
 
         @Suppress("UNUSED_PARAMETER")
@@ -197,6 +203,20 @@ class SanadCore {
         return withContext(Dispatchers.IO) {
             if (!libraryLoaded || nativeHandle == 0L) return@withContext null
             try { exportQueryLogCsv(nativeHandle, limit, offset) } catch (e: Throwable) { null }
+        }
+    }
+
+    suspend fun clearQueryLog(): Boolean {
+        return withContext(Dispatchers.IO) {
+            if (!libraryLoaded || nativeHandle == 0L) return@withContext false
+            try { clearQueryLog(nativeHandle) } catch (e: Throwable) { false }
+        }
+    }
+
+    suspend fun exportConfig(): String? {
+        return withContext(Dispatchers.IO) {
+            if (!libraryLoaded || nativeHandle == 0L) return@withContext null
+            try { exportConfig(nativeHandle) } catch (e: Throwable) { null }
         }
     }
 

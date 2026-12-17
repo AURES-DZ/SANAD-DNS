@@ -2,8 +2,10 @@
 
 use axum::{
     extract::{Json, Path, Query, State},
-    response::Json as ResponseJson,
+    http::HeaderMap,
+    response::{IntoResponse, Json as ResponseJson},
 };
+use prometheus::{Encoder, TextEncoder};
 use serde_json::Value;
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -17,6 +19,21 @@ pub async fn health(State(_state): State<ApiState>) -> ResponseJson<ApiResponse<
         version: env!("CARGO_PKG_VERSION").to_string(),
         uptime_seconds: 0, // Would track actual uptime
     }))
+}
+
+/// Prometheus metrics endpoint
+pub async fn metrics(State(state): State<ApiState>) -> impl IntoResponse {
+    let encoder = TextEncoder::new();
+    let metric_families = prometheus::gather();
+    let mut buffer = Vec::new();
+    encoder.encode(&metric_families, &mut buffer).unwrap();
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        "text/plain; version=0.0.4; charset=utf-8".parse().unwrap(),
+    );
+    (headers, buffer)
 }
 
 /// Get all stats

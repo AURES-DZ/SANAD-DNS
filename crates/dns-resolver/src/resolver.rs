@@ -177,7 +177,16 @@ impl Resolver {
                 response.add_query(question.clone());
             }
 
-            for record in cached.records_with_ttl(self.cache.ttl_policy()) {
+            // Use appropriate TTL based on whether entry is fresh or stale (RFC 8767)
+            let records = if cached.is_expired(self.cache.ttl_policy()) {
+                // Stale entry - use stale TTL
+                cached.records_with_stale_ttl(self.cache.ttl_policy())
+            } else {
+                // Fresh entry - use remaining TTL
+                cached.records_with_ttl(self.cache.ttl_policy())
+            };
+
+            for record in records {
                 response.add_answer(record);
             }
 

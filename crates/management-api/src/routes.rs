@@ -1,16 +1,24 @@
 //! API Routes
 
 use axum::{
+    middleware,
     routing::{delete, get, post, put},
     Router,
 };
+use std::sync::Arc;
 
 use crate::handlers;
+use crate::middleware::SecurityMiddleware;
 
 pub fn create_routes(state: crate::models::ApiState) -> Router {
+    // Create security middleware
+    let security_middleware = Arc::new(SecurityMiddleware::new(Default::default()));
+
     Router::new()
         // Health
         .route("/health", get(handlers::health))
+        // Prometheus Metrics
+        .route("/metrics", get(handlers::metrics))
         // Stats
         .route("/stats", get(handlers::get_stats))
         .route("/stats/cache", get(handlers::get_cache_stats))
@@ -106,5 +114,10 @@ pub fn create_routes(state: crate::models::ApiState) -> Router {
             "/diagnostics/investigation/:finding_id",
             get(handlers::get_diagnostics_investigation),
         )
+        // Apply security middleware to all routes
+        .layer(middleware::from_fn_with_state(
+            security_middleware,
+            crate::middleware::security_middleware,
+        ))
         .with_state(state)
 }

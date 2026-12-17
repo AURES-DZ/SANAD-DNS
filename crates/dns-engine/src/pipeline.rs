@@ -6,6 +6,7 @@ use hickory_proto::rr::RecordType;
 use std::sync::Arc;
 use tracing::{debug, trace};
 
+use crate::access_control::{AccessControl, AccessDecision};
 use crate::context::QueryContext;
 use crate::QueryResult;
 use dns_cache::{DnsCache, DnsCacheKey};
@@ -16,6 +17,7 @@ use query_logger::QueryLogger;
 
 /// DNS Processing Pipeline
 pub struct Pipeline {
+    access_control: Arc<AccessControl>,
     filter_engine: Arc<FilterEngine>,
     cache: Arc<DnsCache>,
     resolver: Arc<DnsResolver>,
@@ -27,6 +29,7 @@ pub struct Pipeline {
 
 impl Pipeline {
     pub fn new(
+        access_control: Arc<AccessControl>,
         filter_engine: Arc<FilterEngine>,
         cache: Arc<DnsCache>,
         resolver: Arc<DnsResolver>,
@@ -34,6 +37,7 @@ impl Pipeline {
         policy_engine: Arc<PolicyEngine>,
     ) -> Self {
         Self {
+            access_control,
             filter_engine,
             cache,
             resolver,
@@ -50,6 +54,24 @@ impl Pipeline {
         policy: ClientPolicy,
     ) -> Result<QueryResult> {
         trace!("Pipeline start for query ID {}", request.metadata.id);
+
+        // Step 0: Access Control (fail-closed) - Check before any processing
+        let access_decision = self.access_control.check(&context);
+        if access_decision == AccessDecision::Deny {
+            debug!(
+                "Query denied by access control: ID {} from {}",
+                request.metadata.id, context.client_addr
+            );
+            let mut response =
+                Message::new(request.metadata.id, MessageType::Response, OpCode::Query);
+            response.metadata.response_code = ResponseCode::Refused;
+            response.metadata.recursion_desired = request.metadata.recursion_desired;
+            response.metadata.recursion_available = true;
+            for question in &request.queries {
+                response.add_query(question.clone());
+            }
+            return Ok(QueryResult::Blocked(response));
+        }
 
         // Step 1: Check cache first (for performance)
         if policy.enable_cache {
@@ -123,7 +145,7 @@ impl Pipeline {
         Ok(QueryResult::Resolved(response))
     }
 
-    /// Check cache for existing response
+    /// Check cache for existing response (RFC 8767 compliant)
     async fn check_cache(
         &self,
         request: &Message,
@@ -140,26 +162,33 @@ impl Pipeline {
         );
 
         if let Some(entry) = self.cache.get(&key) {
-            if !entry.is_expired(self.cache.ttl_policy()) {
-                // Reconstruct response from cache
-                let mut response =
-                    Message::new(request.metadata.id, MessageType::Response, OpCode::Query);
-                response.metadata.id = request.metadata.id;
-                response.metadata.message_type = MessageType::Response;
-                response.metadata.recursion_desired = request.metadata.recursion_desired;
-                response.metadata.recursion_available = true;
-                response.metadata.response_code = ResponseCode::NoError;
+            // Reconstruct response from cache
+            let mut response =
+                Message::new(request.metadata.id, MessageType::Response, OpCode::Query);
+            response.metadata.id = request.metadata.id;
+            response.metadata.message_type = MessageType::Response;
+            response.metadata.recursion_desired = request.metadata.recursion_desired;
+            response.metadata.recursion_available = true;
+            response.metadata.response_code = ResponseCode::NoError;
 
-                for q in request.queries.iter() {
-                    response.add_query(q.clone());
-                }
-
-                for record in entry.records_with_ttl(self.cache.ttl_policy()) {
-                    response.add_answer(record);
-                }
-
-                return Ok(Some(response));
+            for q in request.queries.iter() {
+                response.add_query(q.clone());
             }
+
+            // Use appropriate TTL based on whether entry is fresh or stale
+            let records = if entry.is_expired(self.cache.ttl_policy()) {
+                // Stale entry - use stale TTL (RFC 8767)
+                entry.records_with_stale_ttl(self.cache.ttl_policy())
+            } else {
+                // Fresh entry - use remaining TTL
+                entry.records_with_ttl(self.cache.ttl_policy())
+            };
+
+            for record in records {
+                response.add_answer(record);
+            }
+
+            return Ok(Some(response));
         }
 
         Ok(None)

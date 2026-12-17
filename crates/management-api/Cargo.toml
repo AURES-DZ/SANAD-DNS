@@ -12,6 +12,7 @@ anyhow = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 axum = { workspace = true }
+axum-extra = { version = "0.9", features = ["cookie-jar"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 config-engine = { path = "../config-engine" }
@@ -27,3 +28,9 @@ diagnostic-engine = { path = "../diagnostic-engine" }
 uuid = { version = "1", features = ["v4", "serde"] }
 tower = { workspace = true }
 tower-http = { version = "0.6", features = ["cors", "trace"] }
+tower-governor = { version = "0.6", features = ["key"] }
+prometheus = { version = "0.13", features = ["process"] }
+cookie = { version = "0.18", features = ["serde"] }
+secrecy = { version = "0.10" }
+rand = { version = "0.8", features = ["rng"] }
+base64 = { version = "0.21", features = ["std"] }
