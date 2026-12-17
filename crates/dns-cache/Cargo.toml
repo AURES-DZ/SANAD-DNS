@@ -9,6 +9,7 @@ description = "SANAD-DNS TTL-aware Concurrent Cache"
 
 [dependencies]
 dns-protocol = { path = "../dns-protocol" }
+config-engine = { path = "../config-engine" }
 
 tokio = { workspace = true }
 anyhow = { workspace = true }

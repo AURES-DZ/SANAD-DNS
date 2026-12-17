@@ -12,6 +12,7 @@ use dashmap::DashMap;
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 use hickory_proto::serialize::binary::{BinDecoder, BinEncodable, BinEncoder, Restrict};
 use quick_cache::sync::Cache as QuickCache;
+use quick_cache::Weighter;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
@@ -111,11 +112,16 @@ impl DnsCacheEntry {
         }
     }
 
+    /// Get elapsed time since this entry was cached
+    pub fn elapsed(&self) -> Duration {
+        SystemTime::now()
+            .duration_since(self.cached_at)
+            .unwrap_or(Duration::MAX)
+    }
+
     /// Check if entry is expired
     pub fn is_expired(&self, ttl_policy: &TtlPolicy) -> bool {
-        let elapsed = SystemTime::now()
-            .duration_since(self.cached_at)
-            .unwrap_or(Duration::MAX);
+        let elapsed = self.elapsed();
 
         let effective_ttl = ttl_policy.effective_ttl(self.original_ttl, self.is_negative);
         elapsed >= Duration::from_secs(effective_ttl as u64)
@@ -123,9 +129,7 @@ impl DnsCacheEntry {
 
     /// Get remaining TTL in seconds
     pub fn remaining_ttl(&self, ttl_policy: &TtlPolicy) -> u32 {
-        let elapsed = SystemTime::now()
-            .duration_since(self.cached_at)
-            .unwrap_or(Duration::MAX);
+        let elapsed = self.elapsed();
 
         let effective_ttl = ttl_policy.effective_ttl(self.original_ttl, self.is_negative);
         let elapsed_secs = elapsed.as_secs() as u32;
