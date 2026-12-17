@@ -27,7 +27,7 @@ query-logger = { path = "../query-logger" }
 diagnostic-engine = { path = "../diagnostic-engine" }
 uuid = { version = "1", features = ["v4", "serde"] }
 tower = { workspace = true }
-tower-http = { version = "0.6", features = ["cors", "trace"] }
+tower-http = { version = "0.7", features = ["cors", "trace"] }
 prometheus = { version = "0.13", features = ["process"] }
 cookie = { version = "0.18" }
 secrecy = { version = "0.10" }
