@@ -899,8 +899,8 @@ mod tests {
 
         // Expired but within stale window
         let _expired_age = Duration::from_secs(50000); // > max_ttl (86400) but < stale_ttl (86400)
-                                                      // Actually with default policy, max_ttl == stale_ttl == 86400
-                                                      // So an entry at 50000 seconds is not yet expired
+        // Actually with default policy, max_ttl == stale_ttl == 86400
+        // So an entry at 50000 seconds is not yet expired
 
         // Test with entry well past TTL but within stale window
         let policy_short = TtlPolicy {
