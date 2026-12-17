@@ -35,6 +35,7 @@ use query_logger::QueryLogger;
 use diagnostic_engine::{collector::DnsEngineMetrics, DiagnosticConfig, DiagnosticEngine};
 
 /// Main DNS Engine that coordinates all components
+#[derive(Clone)]
 pub struct SanadDnsEngine {
     engine: ArcSwap<DnsEngine>,
     #[cfg(feature = "diagnostics")]
