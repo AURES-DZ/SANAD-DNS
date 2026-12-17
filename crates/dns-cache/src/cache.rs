@@ -12,7 +12,6 @@ use dashmap::DashMap;
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 use hickory_proto::serialize::binary::{BinDecoder, BinEncodable, BinEncoder, Restrict};
 use quick_cache::sync::Cache as QuickCache;
-use quick_cache::Weighter;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
@@ -161,7 +160,7 @@ impl DnsCacheEntry {
     /// Get records with stale TTL for response (RFC 8767)
     /// When serving stale data, RFC 8767 recommends a small TTL (e.g., 30 seconds)
     /// to indicate the data is stale while avoiding cache storms.
-    pub fn records_with_stale_ttl(&self, ttl_policy: &TtlPolicy) -> Vec<Record> {
+    pub fn records_with_stale_ttl(&self, _ttl_policy: &TtlPolicy) -> Vec<Record> {
         // RFC 8767: serve stale with a small TTL (30 seconds default)
         // This avoids clients caching stale data for too long
         let stale_ttl = 30u32;
@@ -899,7 +898,7 @@ mod tests {
         assert!(within_window);
 
         // Expired but within stale window
-        let expired_age = Duration::from_secs(50000); // > max_ttl (86400) but < stale_ttl (86400)
+        let _expired_age = Duration::from_secs(50000); // > max_ttl (86400) but < stale_ttl (86400)
                                                       // Actually with default policy, max_ttl == stale_ttl == 86400
                                                       // So an entry at 50000 seconds is not yet expired
 
