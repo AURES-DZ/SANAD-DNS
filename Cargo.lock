@@ -525,7 +525,7 @@ dependencies = [
  "hashbrown 0.14.5",
  "lock_api",
  "once_cell",
- "parking_lot_core 0.9.12",
+ "parking_lot_core",
 ]
 
 [[package]]
@@ -555,7 +555,7 @@ dependencies = [
  "filter-index",
  "filter-parser",
  "num_cpus",
- "parking_lot 0.11.2",
+ "parking_lot",
  "policy-engine",
  "query-logger",
  "schemars",
@@ -589,7 +589,7 @@ dependencies = [
  "dashmap",
  "dns-protocol",
  "hickory-proto",
- "parking_lot 0.11.2",
+ "parking_lot",
  "quick_cache",
  "serde",
  "tokio",
@@ -612,7 +612,7 @@ dependencies = [
  "filter-parser",
  "hickory-proto",
  "ipnet",
- "parking_lot 0.11.2",
+ "parking_lot",
  "policy-engine",
  "query-logger",
  "serde",
@@ -664,7 +664,7 @@ dependencies = [
  "futures",
  "hickory-proto",
  "hickory-resolver",
- "parking_lot 0.11.2",
+ "parking_lot",
  "rand 0.8.8",
  "rustls 0.23.48",
  "serde",
@@ -735,7 +735,7 @@ dependencies = [
  "bincode",
  "filter-parser",
  "fst",
- "parking_lot 0.11.2",
+ "parking_lot",
  "regex",
  "serde",
  "tracing",
@@ -1077,7 +1077,7 @@ dependencies = [
  "moka",
  "ndk-context",
  "once_cell",
- "parking_lot 0.12.5",
+ "parking_lot",
  "rand 0.10.5",
  "resolv-conf",
  "smallvec",
@@ -1391,15 +1391,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "instant"
-version = "0.1.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e0242819d153cba4b4b05a5a8f2a7e9bbf97b6055b2a002b395c96b5ff3c0222"
-dependencies = [
- "cfg-if",
-]
-
-[[package]]
 name = "ipconfig"
 version = "0.3.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1639,7 +1630,7 @@ dependencies = [
  "crossbeam-epoch",
  "crossbeam-utils",
  "equivalent",
- "parking_lot 0.12.5",
+ "parking_lot",
  "portable-atomic",
  "smallvec",
  "tagptr",
@@ -1796,37 +1787,12 @@ dependencies = [
 
 [[package]]
 name = "parking_lot"
-version = "0.11.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d17b78036a60663b797adeaee46f5c9dfebb86948d1255007a1d6be0271ff99"
-dependencies = [
- "instant",
- "lock_api",
- "parking_lot_core 0.8.6",
-]
-
-[[package]]
-name = "parking_lot"
 version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
 dependencies = [
  "lock_api",
- "parking_lot_core 0.9.12",
-]
-
-[[package]]
-name = "parking_lot_core"
-version = "0.8.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "60a2cfe6f0ad2bfc16aefa463b497d5c7a5ecd44a23efa72aa342d90177356dc"
-dependencies = [
- "cfg-if",
- "instant",
- "libc",
- "redox_syscall 0.2.16",
- "smallvec",
- "winapi",
+ "parking_lot_core",
 ]
 
 [[package]]
@@ -1837,7 +1803,7 @@ checksum = "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1"
 dependencies = [
  "cfg-if",
  "libc",
- "redox_syscall 0.5.18",
+ "redox_syscall",
  "smallvec",
  "windows-link 0.2.1",
 ]
@@ -1889,7 +1855,7 @@ dependencies = [
  "config-engine",
  "dashmap",
  "hickory-proto",
- "parking_lot 0.11.2",
+ "parking_lot",
  "serde",
  "tokio",
  "tracing",
@@ -1981,7 +1947,7 @@ dependencies = [
  "lazy_static",
  "libc",
  "memchr",
- "parking_lot 0.12.5",
+ "parking_lot",
  "procfs",
  "protobuf",
  "thiserror 1.0.69",
@@ -2004,7 +1970,7 @@ dependencies = [
  "dashmap",
  "dns-protocol",
  "hickory-proto",
- "parking_lot 0.11.2",
+ "parking_lot",
  "serde",
  "serde_json",
  "tokio",
@@ -2020,7 +1986,7 @@ dependencies = [
  "equivalent",
  "foldhash",
  "hashbrown 0.17.2",
- "parking_lot 0.12.5",
+ "parking_lot",
 ]
 
 [[package]]
@@ -2169,15 +2135,6 @@ checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
 dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
-]
-
-[[package]]
-name = "redox_syscall"
-version = "0.2.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb5a58c1855b4b6819d59012155603f0b22ad30cad752600aadfcb695265519a"
-dependencies = [
- "bitflags 1.3.2",
 ]
 
 [[package]]
@@ -3020,7 +2977,7 @@ dependencies = [
  "bytes",
  "libc",
  "mio",
- "parking_lot 0.12.5",
+ "parking_lot",
  "pin-project-lite",
  "signal-hook-registry",
  "socket2 0.6.5",

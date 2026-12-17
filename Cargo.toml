@@ -64,7 +64,7 @@ axum = "0.7"
 clap = { version = "4", features = ["derive"] }
 arc-swap = "1"
 quick_cache = { version = "0.7", features = [] }
-parking_lot = "0.11"
+parking_lot = "0.12"
 rand = "0.8"
 futures = "0.3"
 async-trait = "0.1"
