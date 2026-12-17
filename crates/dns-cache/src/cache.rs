@@ -453,15 +453,15 @@ impl DnsCache {
                 // Target removing ~10% of entries or enough to get under limit
                 let target_memory = max_memory * 9 / 10; // 90% of limit
                 let mut removed_memory = 0;
-                let to_remove: Vec<DnsCacheKey> = self
-                    .negative_cache
-                    .iter()
-                    .take_while(|_| current_memory.saturating_sub(removed_memory) > target_memory)
-                    .map(|entry| {
-                        removed_memory += Self::estimate_entry_size(entry.value());
-                        entry.key().clone()
-                    })
-                    .collect();
+                let mut to_remove = Vec::new();
+
+                for entry in self.negative_cache.iter() {
+                    if current_memory.saturating_sub(removed_memory) <= target_memory {
+                        break;
+                    }
+                    removed_memory += Self::estimate_entry_size(entry.value());
+                    to_remove.push(entry.key().clone());
+                }
 
                 for key in to_remove {
                     self.negative_cache.remove(&key);
