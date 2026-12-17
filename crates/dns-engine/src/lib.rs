@@ -35,11 +35,23 @@ use query_logger::QueryLogger;
 use diagnostic_engine::{collector::DnsEngineMetrics, DiagnosticConfig, DiagnosticEngine};
 
 /// Main DNS Engine that coordinates all components
-#[derive(Clone)]
 pub struct SanadDnsEngine {
     engine: ArcSwap<DnsEngine>,
     #[cfg(feature = "diagnostics")]
     diagnostic: Option<Arc<DiagnosticEngine>>,
+}
+
+// Manual Clone implementation since ArcSwap<DnsEngine> doesn't implement Clone
+// (DnsEngine is not Clone, but ArcSwap internally holds Arc<DnsEngine> which is Clone)
+impl Clone for SanadDnsEngine {
+    fn clone(&self) -> Self {
+        Self {
+            // ArcSwap::load() returns Arc<DnsEngine> which is Clone
+            engine: ArcSwap::from(self.engine.load().clone()),
+            #[cfg(feature = "diagnostics")]
+            diagnostic: self.diagnostic.clone(),
+        }
+    }
 }
 
 impl SanadDnsEngine {
