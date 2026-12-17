@@ -177,7 +177,9 @@ pub static VPN_PACKETS_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
     .unwrap()
 });
 
-pub static VPN_ACTIVE_SESSIONS: Lazy<IntGauge> = Lazy::new(|| register_int_gauge!("sanad_vpn_active_sessions", "Number of active VPN sessions").unwrap());
+pub static VPN_ACTIVE_SESSIONS: Lazy<IntGauge> = Lazy::new(|| {
+    register_int_gauge!("sanad_vpn_active_sessions", "Number of active VPN sessions").unwrap()
+});
 
 /// System Metrics
 pub static CONFIG_RELOADS_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
