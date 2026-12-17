@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 use dashmap::DashMap;
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 use hickory_proto::serialize::binary::{BinDecoder, BinEncodable, BinEncoder, Restrict};
-use quick_cache::sync::Cache as QuickCache;
+use quick_cache::{sync::Cache as QuickCache, Weighter};
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
@@ -892,7 +892,7 @@ mod tests {
 
         // Fresh entry - not expired
         let fresh_age = Duration::from_secs(100);
-        let (can_serve, within_window) = policy.stale_status(fresh_age);
+        let (_can_serve, within_window) = policy.stale_status(fresh_age);
         // Fresh entries are not "stale" but within_stale_window should be true if stale_ttl > age
         assert!(within_window);
         // Expired but within stale window
@@ -922,7 +922,7 @@ mod tests {
         assert!(within_window); // but within stale window
 
         // With serve_stale_enabled = true
-        let (can_serve, within_window) = policy_short.stale_status(age_within_stale);
+        let (_can_serve, within_window) = policy_short.stale_status(age_within_stale);
         assert!(within_window);
 
         // Beyond stale window
