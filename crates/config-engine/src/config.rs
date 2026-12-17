@@ -140,10 +140,6 @@ fn default_upstream_selection() -> UpstreamSelection {
     UpstreamSelection::Parallel
 }
 
-fn default_cache_size_mb() -> u64 {
-    64
-}
-
 impl Default for DohConfig {
     fn default() -> Self {
         Self {
@@ -419,10 +415,6 @@ pub struct FilteringConfig {
     pub allow_lists: Vec<FilterListConfig>,
     #[serde(default)]
     pub rewrite_rules: Vec<RewriteRuleConfig>,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 fn default_blocked_response_ttl() -> u32 {

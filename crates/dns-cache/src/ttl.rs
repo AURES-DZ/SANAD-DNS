@@ -226,8 +226,7 @@ impl TtlPolicy {
     /// - is_within_stale_window: true if entry age is within stale_ttl (regardless of serve_stale_enabled)
     pub fn stale_status(&self, entry_age: Duration) -> (bool, bool) {
         let stale_ttl_duration = self.stale_ttl.map(|s| Duration::from_secs(s as u64));
-        let within_stale_window =
-            stale_ttl_duration.map_or(false, |stale_ttl| entry_age < stale_ttl);
+        let within_stale_window = stale_ttl_duration.is_some_and(|stale_ttl| entry_age < stale_ttl);
 
         let can_serve = self.serve_stale_enabled && within_stale_window;
         (can_serve, within_stale_window)

@@ -19,7 +19,6 @@ config-engine = { path = "../config-engine" }
 dns-engine = { path = "../dns-engine", features = ["diagnostics"] }
 dns-cache = { path = "../dns-cache" }
 dns-resolver = { path = "../dns-resolver" }
-dns-protocol = { path = "../dns-protocol" }
 hickory-proto = { workspace = true }
 filter-index = { path = "../filter-index" }
 policy-engine = { path = "../policy-engine" }
@@ -27,9 +26,11 @@ query-logger = { path = "../query-logger" }
 diagnostic-engine = { path = "../diagnostic-engine" }
 uuid = { version = "1", features = ["v4", "serde"] }
 tower = { workspace = true }
-tower-http = { version = "0.6", features = ["cors", "trace"] }
-prometheus = { version = "0.13", features = ["process"] }
+tower-http = { workspace = true }
+prometheus = { workspace = true }
 cookie = { version = "0.18" }
 secrecy = { version = "0.10" }
 rand = "0.8"
 base64 = { version = "0.21", features = ["std"] }
+once_cell = "1.19"
+governor = { version = "0.6", features = ["std"] }

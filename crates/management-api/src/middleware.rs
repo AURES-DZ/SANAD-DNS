@@ -13,14 +13,14 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use axum_extra::extract::CookieJar;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use config_engine::HttpConfig;
 use cookie::{Cookie, SameSite};
 use governor::{clock::DefaultClock, state::InMemoryState, state::NotKeyed, Quota, RateLimiter};
 use rand::RngCore;
-use secrecy::{ExposeSecret, SecretString};
+use secrecy::SecretString;
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::time::Duration;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 /// Creates a CORS layer from HTTP configuration.
@@ -144,21 +144,11 @@ impl Default for SecurityHeadersConfig {
 }
 
 /// Combined Security Middleware Configuration
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct SecurityMiddlewareConfig {
     pub csrf: CsrfConfig,
     pub rate_limit: RateLimitConfig,
     pub security_headers: SecurityHeadersConfig,
-}
-
-impl Default for SecurityMiddlewareConfig {
-    fn default() -> Self {
-        Self {
-            csrf: CsrfConfig::default(),
-            rate_limit: RateLimitConfig::default(),
-            security_headers: SecurityHeadersConfig::default(),
-        }
-    }
 }
 
 /// Security Middleware State
@@ -166,6 +156,7 @@ pub struct SecurityMiddleware {
     csrf_config: CsrfConfig,
     rate_limiters: RateLimiters,
     security_headers_config: SecurityHeadersConfig,
+    #[allow(dead_code)]
     csrf_secret: SecretString,
 }
 
@@ -182,7 +173,7 @@ impl SecurityMiddleware {
         // Generate CSRF secret
         let mut secret_bytes = [0u8; 32];
         rand::thread_rng().fill_bytes(&mut secret_bytes);
-        let csrf_secret = SecretString::new(base64::encode(secret_bytes).into());
+        let csrf_secret = SecretString::new(STANDARD.encode(secret_bytes).into());
 
         // Create rate limiters
         let rate_limit_config = config.rate_limit.clone();
@@ -217,7 +208,7 @@ impl SecurityMiddleware {
     fn generate_csrf_token(&self) -> String {
         let mut bytes = [0u8; 32];
         rand::thread_rng().fill_bytes(&mut bytes);
-        base64::encode(bytes)
+        STANDARD.encode(bytes)
     }
 
     /// Get CSRF token from cookie or generate new one
@@ -287,7 +278,7 @@ pub async fn csrf_middleware(
 ) -> Response {
     // Skip CSRF for safe methods
     if matches!(
-        request.method(),
+        *request.method(),
         Method::GET | Method::HEAD | Method::OPTIONS
     ) {
         return next.run(request).await;
@@ -433,7 +424,7 @@ pub async fn security_middleware(
 
     // Apply CSRF for mutating methods
     if !matches!(
-        request.method(),
+        *request.method(),
         Method::GET | Method::HEAD | Method::OPTIONS
     ) && middleware.csrf_config.enabled
     {

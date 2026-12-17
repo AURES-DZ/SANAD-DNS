@@ -52,7 +52,6 @@ struct EngineStatsInner {
 }
 
 impl DnsEngine {
-    #[allow(clippy::await_holding_lock)]
     pub async fn new(config: SanadConfig) -> Result<Self> {
         let config = Arc::new(parking_lot::RwLock::new(config));
 
@@ -67,14 +66,18 @@ impl DnsEngine {
         let filter_engine = Arc::new(FilterEngine::new(filter_index));
 
         // Initialize cache with TTL policy and negative cache config from config
-        let cfg = config.read();
-        let max_entries = (cfg.dns.cache_size_mb as usize * 1024 * 1024 / 1000).max(10000);
-        let ttl_policy = if let Some(ref ttl_config) = cfg.dns.ttl_policy {
-            dns_cache::TtlPolicy::from_config(ttl_config)
-        } else {
-            dns_cache::TtlPolicy::default()
+        // Limit borrow scope to avoid E0505
+        let (max_entries, ttl_policy, negative_cache_config) = {
+            let cfg = config.read();
+            let max_entries = (cfg.dns.cache_size_mb as usize * 1024 * 1024 / 1000).max(10000);
+            let ttl_policy = if let Some(ref ttl_config) = cfg.dns.ttl_policy {
+                dns_cache::TtlPolicy::from_config(ttl_config)
+            } else {
+                dns_cache::TtlPolicy::default()
+            };
+            let negative_cache_config = cfg.dns.negative_cache.clone().unwrap_or_default();
+            (max_entries, ttl_policy, negative_cache_config)
         };
-        let negative_cache_config = cfg.dns.negative_cache.clone().unwrap_or_default();
         let cache = Arc::new(DnsCache::with_negative_cache_config(
             max_entries,
             16,
@@ -86,14 +89,17 @@ impl DnsEngine {
         let resolver_config = Self::build_resolver_config(&config, cache.clone());
         let resolver = Arc::new(DnsResolver::new(resolver_config).await?);
 
-        // Initialize query logger
-        let query_logger = QueryLogger::new(config.read().query_log.clone()).await?;
+        // Initialize query logger - extract config first to avoid holding lock across await
+        let query_log_cfg = config.read().query_log.clone();
+        let query_logger = QueryLogger::new(query_log_cfg).await?;
 
-        // Initialize policy engine
-        let policy_engine = Arc::new(PolicyEngine::new(&config.read()));
+        // Initialize policy engine - extract config first to avoid holding lock
+        let policy_cfg = config.read().clone();
+        let policy_engine = Arc::new(PolicyEngine::new(&policy_cfg));
 
-        // Initialize access control
-        let access_control = build_access_control(&config.read());
+        // Initialize access control - extract config first to avoid holding lock
+        let access_cfg = config.read().clone();
+        let access_control = build_access_control(&access_cfg);
 
         // Initialize pipeline
         let pipeline = Pipeline::new(
@@ -434,21 +440,21 @@ impl DnsEngine {
         }
     }
 
-    pub async fn reload_config(&self, config: SanadConfig) -> Result<()> {
+    pub async fn reload_config(&mut self, config: SanadConfig) -> Result<()> {
         // Extract cache config before moving
         let ttl_policy = if let Some(ref ttl_config) = config.dns.ttl_policy {
             dns_cache::TtlPolicy::from_config(ttl_config)
         } else {
             dns_cache::TtlPolicy::default()
         };
-        let negative_cache_config = config.dns.negative_cache.clone().unwrap_or_default();
+        let _negative_cache_config = config.dns.negative_cache.clone().unwrap_or_default();
 
         // Update config
         *self.config.write() = config.clone();
 
-        // Update cache TTL policy and negative cache config
+        // Update cache TTL policy
         {
-            let mut cache = Arc::get_mut(&mut self.cache).unwrap();
+            let cache = Arc::get_mut(&mut self.cache).unwrap();
             cache.set_ttl_policy(ttl_policy);
             // Note: negative_cache_config cannot be changed at runtime without recreating the cache
             // This would require a more complex implementation

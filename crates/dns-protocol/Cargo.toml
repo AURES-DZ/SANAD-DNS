@@ -15,7 +15,6 @@ rustls = { workspace = true }
 rustls-pki-types = { workspace = true }
 rustls-pemfile = { workspace = true }
 hickory-proto = { workspace = true }
-hickory-net = { workspace = true }
 webpki-roots = { workspace = true }
 bytes = { workspace = true }
 hyper = { workspace = true }

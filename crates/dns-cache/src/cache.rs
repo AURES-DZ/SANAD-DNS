@@ -111,11 +111,16 @@ impl DnsCacheEntry {
         }
     }
 
+    /// Get elapsed time since this entry was cached
+    pub fn elapsed(&self) -> Duration {
+        SystemTime::now()
+            .duration_since(self.cached_at)
+            .unwrap_or(Duration::MAX)
+    }
+
     /// Check if entry is expired
     pub fn is_expired(&self, ttl_policy: &TtlPolicy) -> bool {
-        let elapsed = SystemTime::now()
-            .duration_since(self.cached_at)
-            .unwrap_or(Duration::MAX);
+        let elapsed = self.elapsed();
 
         let effective_ttl = ttl_policy.effective_ttl(self.original_ttl, self.is_negative);
         elapsed >= Duration::from_secs(effective_ttl as u64)
@@ -123,9 +128,7 @@ impl DnsCacheEntry {
 
     /// Get remaining TTL in seconds
     pub fn remaining_ttl(&self, ttl_policy: &TtlPolicy) -> u32 {
-        let elapsed = SystemTime::now()
-            .duration_since(self.cached_at)
-            .unwrap_or(Duration::MAX);
+        let elapsed = self.elapsed();
 
         let effective_ttl = ttl_policy.effective_ttl(self.original_ttl, self.is_negative);
         let elapsed_secs = elapsed.as_secs() as u32;
@@ -157,7 +160,7 @@ impl DnsCacheEntry {
     /// Get records with stale TTL for response (RFC 8767)
     /// When serving stale data, RFC 8767 recommends a small TTL (e.g., 30 seconds)
     /// to indicate the data is stale while avoiding cache storms.
-    pub fn records_with_stale_ttl(&self, ttl_policy: &TtlPolicy) -> Vec<Record> {
+    pub fn records_with_stale_ttl(&self, _ttl_policy: &TtlPolicy) -> Vec<Record> {
         // RFC 8767: serve stale with a small TTL (30 seconds default)
         // This avoids clients caching stale data for too long
         let stale_ttl = 30u32;
@@ -449,15 +452,15 @@ impl DnsCache {
                 // Target removing ~10% of entries or enough to get under limit
                 let target_memory = max_memory * 9 / 10; // 90% of limit
                 let mut removed_memory = 0;
-                let to_remove: Vec<DnsCacheKey> = self
-                    .negative_cache
-                    .iter()
-                    .take_while(|_| current_memory.saturating_sub(removed_memory) > target_memory)
-                    .map(|entry| {
-                        removed_memory += Self::estimate_entry_size(entry.value());
-                        entry.key().clone()
-                    })
-                    .collect();
+                let mut to_remove = Vec::new();
+
+                for entry in self.negative_cache.iter() {
+                    if current_memory.saturating_sub(removed_memory) <= target_memory {
+                        break;
+                    }
+                    removed_memory += Self::estimate_entry_size(entry.value());
+                    to_remove.push(entry.key().clone());
+                }
 
                 for key in to_remove {
                     self.negative_cache.remove(&key);
@@ -666,6 +669,7 @@ mod tests {
     use super::*;
     use hickory_proto::rr::rdata::A;
     use hickory_proto::rr::RecordType;
+    use quick_cache::Weighter;
     use std::net::Ipv4Addr;
 
     #[test]
@@ -883,21 +887,21 @@ mod tests {
         let info = cache.size_info();
         assert!(info.negative_entries <= 10);
     }
-
     #[test]
     fn test_stale_status_rfc8767() {
         let policy = TtlPolicy::default();
 
         // Fresh entry - not expired
         let fresh_age = Duration::from_secs(100);
-        let (can_serve, within_window) = policy.stale_status(fresh_age);
+        let (_can_serve, within_window) = policy.stale_status(fresh_age);
         // Fresh entries are not "stale" but within_stale_window should be true if stale_ttl > age
         assert!(within_window);
-
         // Expired but within stale window
-        let expired_age = Duration::from_secs(50000); // > max_ttl (86400) but < stale_ttl (86400)
-                                                      // Actually with default policy, max_ttl == stale_ttl == 86400
-                                                      // So an entry at 50000 seconds is not yet expired
+        let _expired_age = Duration::from_secs(50000);
+        // > max_ttl (86400) but < stale_ttl (86400)
+        // Actually with default policy, max_ttl == stale_ttl == 86400
+        // So an entry at 50000 seconds is not yet expired
+        let _ = _expired_age; // suppress unused variable warning
 
         // Test with entry well past TTL but within stale window
         let policy_short = TtlPolicy {
@@ -905,7 +909,7 @@ mod tests {
             max_ttl: 100,
             negative_ttl: 60,
             serve_stale_enabled: true,
-            stale_ttl: Some(1000), // stale window extends beyond max_ttl
+            stale_ttl: Some(1000),
             stale_refresh_timeout_ms: 1800,
             cname_ttl: 3600,
             respect_authoritative: true,
@@ -919,7 +923,7 @@ mod tests {
         assert!(within_window); // but within stale window
 
         // With serve_stale_enabled = true
-        let (can_serve, within_window) = policy_short.stale_status(age_within_stale);
+        let (_can_serve, within_window) = policy_short.stale_status(age_within_stale);
         assert!(within_window);
 
         // Beyond stale window
